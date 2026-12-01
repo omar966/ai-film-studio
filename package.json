@@ -1,7 +1,7 @@
 {
   "name": "ai-film-studio",
   "productName": "AI Film Studio",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Script to shot list to 3D previz to AI video prompts.",
   "main": "electron/main.cjs",
   "type": "module",
@@ -62,7 +62,7 @@
         "provider": "github",
         "owner": "omar966",
         "repo": "ai-film-studio",
-        "releaseType": "release"
+        "releaseType": "draft"
       }
     ]
   },
