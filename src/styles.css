@@ -217,3 +217,5 @@ textarea.json { font-family: var(--mono); font-size: 12px; min-height: 420px; wh
 .modal h2 { margin: 0 0 12px; font-size: 18px; }
 .joblog { font-family: var(--mono); font-size: 11px; white-space: pre-wrap; max-height: 300px; overflow: auto; background: #07080b; padding: 10px; border-radius: 8px; color: #9aa3b5; }
 .kbd { font-family: var(--mono); font-size: 11px; padding: 1px 5px; border: 1px solid var(--line2); border-radius: 4px; background: var(--panel2); }
+.editor .side2 > * { flex-shrink: 0; }
+.editor .side2 > .segmented { position: sticky; top: -14px; z-index: 3; align-self: flex-start; box-shadow: 0 6px 12px var(--bg2); }

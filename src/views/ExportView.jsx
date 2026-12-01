@@ -7,6 +7,7 @@ import { renderFrame, shotFrameArgs, useFrame } from '../three/thumbs.js';
 import { aiPolishPrompts, directionSummary, runSequential } from '../ai/tasks.js';
 import { aiReady } from '../ai/run.js';
 import { platformAspect } from '../film/vocab.js';
+import { AnimaticDialog } from '../components/Animatic.jsx';
 
 const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
@@ -30,6 +31,7 @@ export default function ExportView() {
   const setView = useStore((s) => s.setView);
   const [scene, setScene] = useState('');
   const [busy, setBusy] = useState(false);
+  const [animatic, setAnimatic] = useState(false);
   const profile = platforms.find((p) => p.id === project.platformId) || platforms[0];
   const mode = project.exportSettings.mode === 'group' && profile?.features?.multiShot ? 'group' : 'shot';
   const style = project.exportSettings.style;
@@ -101,6 +103,7 @@ export default function ExportView() {
           <h1>Export prompts</h1>
           <p className="sub" style={{ margin: 0 }}>Prompts are formatted by the platform profile. Edit or add profiles under Settings, Video platforms.</p>
         </div>
+        <Btn icon="film" onClick={() => setAnimatic(true)}>Animatic video</Btn>
         <Btn icon="copy" onClick={copyAll}>Copy all</Btn>
         <Btn kind="primary" icon="folder" onClick={exportFolder}>Export folder</Btn>
       </div>
@@ -146,6 +149,7 @@ export default function ExportView() {
         </div>
       </div>
 
+      {animatic && <AnimaticDialog onClose={() => setAnimatic(false)} sceneId={scene || null} />}
       {items.map((it) => (
         <div key={it.key} className="expitem">
           <div className="thumbs">{it.shotIds.slice(0, 4).map((id) => <Thumb key={id} project={project} shotId={id} />)}</div>

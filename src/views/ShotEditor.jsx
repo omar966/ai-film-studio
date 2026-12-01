@@ -11,6 +11,10 @@ import { patchShot, reframe } from '../film/shotOps.js';
 import { buildShotItem, titleCase } from '../export/promptBuilder.js';
 import { uid } from '../script/parse.js';
 import { PoseGallery, BodyPreview } from '../components/Bodies.jsx';
+import { Timeline, LightPanel, DirectPanel, setCameraKeyAt, setCharKeyAt } from '../components/EditorPanels.jsx';
+import { Segmented } from '../components/ui.jsx';
+import { AnimaticDialog } from '../components/Animatic.jsx';
+import { sceneLighting } from '../three/lighting.js';
 import { aiBlocking } from '../ai/tasks.js';
 import { aiReady } from '../ai/run.js';
 import { tripoGenerate } from '../ai/tripo.js';
@@ -24,7 +28,7 @@ function VariantThumb({ project, shot, variant, label, on, onPick }) {
   const cam = computeCamera(v, layout || { characters: {} }, aspect);
   const scene = project.scenes.find((s) => s.id === shot.sceneId);
   const set = project.bible.locations.find((l) => l.id === scene?.locationId)?.setModel || null;
-  const url = useFrame({ scene, layout, characters: project.bible.characters, look: lookById(project.direction.look), aspect, key: cam.start, width: 220, set });
+  const url = useFrame({ scene, layout: layout && { ...layout, lighting: sceneLighting(project, shot.sceneId) }, characters: project.bible.characters, look: lookById(project.direction.look), aspect, key: cam.start, width: 220, set });
   return (
     <button className={`gi ${on ? 'on' : ''}`} onClick={onPick} title={label}>
       {url ? <img src={url} alt="" /> : <div className="svgw"><div className="spin" /></div>}
@@ -65,6 +69,11 @@ export default function ShotEditor() {
   const [showOthers, setShowOthers] = useState(true);
   const [carryTarget, setCarryTarget] = useState(true);
   const [blocking, setBlocking] = useState(false);
+  const [tab, setTab] = useState('shot');
+  const [animatic, setAnimatic] = useState(false);
+  const [autoKey, setAutoKey] = useState(false);
+  const [selKey, setSelKey] = useState(null);
+  useEffect(() => { stage.current?.setAutoKey(autoKey); }, [autoKey]);
   const [tripoText, setTripoText] = useState(null);
   const library = useStore((s) => s.library);
   const loadLibrary = useStore((s) => s.loadLibrary);
@@ -74,8 +83,10 @@ export default function ShotEditor() {
   // stage lifecycle
   useEffect(() => {
     const st = new Stage(host.current, {
-      onCameraChange: (which, key) => {
+      onCameraChange: (which, key, t) => {
         const id = useStore.getState().editorShotId;
+        if (which === 'cur') { setCameraKeyAt(id, t, key); return; }
+        if (String(which).startsWith('k:')) { update((d) => { const s = d.shots.find((x) => x.id === id); const i = Number(which.slice(2)); s.camera.mid[i] = { ...key, t: s.camera.mid[i].t }; s.movement = 'keyframed'; }); return; }
         update((d) => {
           const s = d.shots.find((x) => x.id === id); if (!s) return;
           const wasStill = same(s.camera.start, s.camera.end);
@@ -83,7 +94,8 @@ export default function ShotEditor() {
           if (wasStill && which === 'start') s.camera.end = { ...key };
           s.lens = s.camera.start.lens;
           const mv = describeMove(s.camera);
-          if (!(s.movement === 'handheld' && mv === 'static')) s.movement = mv;
+          if ((s.camera.mid || []).length) s.movement = 'keyframed';
+          else if (!(s.movement === 'handheld' && mv === 'static')) s.movement = mv;
         });
       },
       onLayoutChange: (layout) => {
@@ -91,6 +103,8 @@ export default function ShotEditor() {
         update((d) => { const s = d.shots.find((x) => x.id === id); if (s) d.layouts[s.sceneId] = layout; });
       },
       onSelect: (s) => setSel(s),
+      onCharKey: (cid, t, st) => setCharKeyAt(useStore.getState().editorShotId, cid, t, st),
+      onLightsChange: (lights) => { const id = useStore.getState().editorShotId; update((d) => { const s = d.shots.find((x) => x.id === id); d.layouts[s.sceneId].lighting.lights = lights; }); },
       onPickShot: (id) => openEditor(id),
       onEditKey: (k) => setEditKey(k),
       onTime: (tt) => setT(tt),
@@ -105,7 +119,7 @@ export default function ShotEditor() {
   useEffect(() => {
     if (!stage.current || !shot || !scene) return;
     stage.current.setData({
-      scene, layout: project.layouts[shot.sceneId], characters: project.bible.characters, look, aspect, shot,
+      scene, layout: project.layouts[shot.sceneId] && { ...project.layouts[shot.sceneId], lighting: sceneLighting(project, shot.sceneId) }, characters: project.bible.characters, look, aspect, shot,
       otherShots: showOthers ? sceneShots.filter((s) => s.id !== shot.id) : [],
       set: project.bible.locations.find((l) => l.id === scene.locationId)?.setModel || null,
     });
@@ -114,7 +128,8 @@ export default function ShotEditor() {
   useEffect(() => { stage.current?.setMain(main); }, [main]);
   useEffect(() => { stage.current?.setEditKey(editKey); }, [editKey]);
   useEffect(() => { stage.current?.setTool(tool); }, [tool]);
-  useEffect(() => { setT(0); setPlaying(false); stage.current?.pause(); setSel(null); stage.current?.select(null); }, [shotId]);
+  useEffect(() => { setT(0); setPlaying(false); stage.current?.pause(); stage.current?.setTime(0); setSel(null); setSelKey(null); stage.current?.select(null); }, [shotId]);
+  const seek = (v) => { setT(v); setPlaying(false); stage.current?.setTime(v); };
 
   useEffect(() => {
     const h = (e) => {
@@ -162,7 +177,10 @@ export default function ShotEditor() {
     try { const meta = await tripoGenerate({ name: text.slice(0, 40), kind: 'set', prompt: text }); await loadLibrary(); addProp('model', meta.id); toast('Prop added', 'good'); }
     catch (e) { toast(e.message, 'error'); }
   };
-  const setCharPose = (id, pose) => update((d) => { const c = d.layouts[shot.sceneId]?.characters?.[id]; if (c) c.pose = pose; });
+  const setCharPose = (id, pose) => {
+    if (autoKey || shot.anim?.[id]?.length) { setCharKeyAt(shot.id, id, t, { pose }); return; }
+    update((d) => { const c = d.layouts[shot.sceneId]?.characters?.[id]; if (c) c.pose = pose; });
+  };
   const setPropSize = (id, size) => update((d) => { const p = d.layouts[shot.sceneId]?.props?.find((x) => x.id === id); if (p) p.size = size; });
   function removeProp(id) { update((d) => { const L = d.layouts[shot.sceneId]; L.props = L.props.filter((p) => p.id !== id); }); setSel(null); stage.current.select(null); }
   const rotateSel = (deg) => update((d) => {
@@ -183,7 +201,9 @@ export default function ShotEditor() {
         <b className="grow" style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{scene.heading}</b>
         <Btn sm kind="ghost" icon="undo" onClick={undo} title="Undo (Ctrl+Z)" />
         <Btn sm kind="ghost" icon="redo" onClick={redo} title="Redo (Ctrl+Y)" />
-        <Btn sm icon="refresh" onClick={() => update((d) => reframe(d, d.shots.find((x) => x.id === shot.id)))} title="Recompute the camera from size, angle, lens and move">Re-frame</Btn>
+        <Btn sm icon="film" onClick={() => setAnimatic(true)} title="Render this shot, its scene or the film to video">Animatic</Btn>
+        {animatic && <AnimaticDialog onClose={() => setAnimatic(false)} shotId={shot.id} sceneId={shot.sceneId} />}
+        <Btn sm icon="refresh" onClick={() => update((d) => { const s = d.shots.find((x) => x.id === shot.id); reframe(d, s); s.camera.mid = []; })} title="Recompute the camera from size, angle, lens and move">Re-frame</Btn>
         <Btn sm icon="up" style={{ transform: 'rotate(-90deg)' }} onClick={() => nav(-1)} disabled={idx <= 0} title="Previous shot (Alt+Left)" />
         <span className="small muted">{idx + 1} / {project.shots.length}</span>
         <Btn sm icon="up" style={{ transform: 'rotate(90deg)' }} onClick={() => nav(1)} disabled={idx >= project.shots.length - 1} title="Next shot (Alt+Right)" />
@@ -240,24 +260,22 @@ export default function ShotEditor() {
                 : <>You are looking through the lens. Drag to swing the camera around its look-at point, right-drag to slide it, scroll to dolly in or out. Editing the <b style={{ color: editKey === 'start' ? 'var(--good)' : 'var(--bad)' }}>{editKey}</b> frame.</>}
             </div>
           </div>
-          <div className="timeline">
-            <Btn kind="primary" icon={playing ? 'pause' : 'play'} onClick={togglePlay} title="Play the camera move (Space)">{playing ? 'Pause' : 'Play'}</Btn>
-            <span className="small muted" style={{ width: 70, fontFamily: 'var(--mono)' }}>{(t * shot.duration).toFixed(1)}s / {shot.duration}s</span>
-            <input type="range" min="0" max="1" step="0.001" value={t} onChange={(e) => { const v = Number(e.target.value); setT(v); setPlaying(false); stage.current.setTime(v); }} />
-            <span className="small muted">Edit frame</span>
-            <button className={`kbtn start ${editKey === 'start' ? 'on' : ''}`} onClick={() => { setEditKey('start'); setT(0); stage.current.setEditKey('start'); }}>Start</button>
-            <button className={`kbtn end ${editKey === 'end' ? 'on' : ''}`} onClick={() => { setEditKey('end'); setT(1); stage.current.setEditKey('end'); }}>End</button>
-            <Btn sm onClick={() => update((d) => { const s = d.shots.find((x) => x.id === shot.id); s.camera.end = { ...s.camera.start }; s.movement = s.movement === 'handheld' ? 'handheld' : 'static'; })} title="Make it a still shot">End = Start</Btn>
-          </div>
+          <Timeline shot={shot} project={project} t={t} setT={seek} autoKey={autoKey} setAutoKey={setAutoKey} playing={playing} togglePlay={togglePlay}
+            selKey={selKey} setSelKey={(k) => { setSelKey(k); if (k?.track === 'cam') { const n = 2 + (shot.camera.mid || []).length; const w = k.i === 0 ? 'start' : k.i === n - 1 ? 'end' : 'k:' + (k.i - 1); setEditKey(w); } }}
+            onPickChar={(id) => { stage.current?.select({ kind: 'character', id }); }} />
         </div>
 
         <div className="side2">
+          <Segmented value={tab} onChange={setTab} options={[{ id: 'shot', label: 'Shot' }, { id: 'direct', label: 'Direct' }, { id: 'light', label: 'Light' }]} />
           {sel?.kind === 'character' && project.bible.characters.find((c) => c.id === sel.id) && (
             <Section title={`Pose: ${selName}`} right={<Btn sm kind="ghost" icon="close" onClick={() => { setSel(null); stage.current.select(null); }} />}>
               <PoseGallery character={project.bible.characters.find((c) => c.id === sel.id)} pose={layout.characters[sel.id]?.pose || 'stand'} onPick={(p) => setCharPose(sel.id, p)} />
-              <p className="small dim" style={{ margin: '6px 0 0' }}>The pose applies to the whole scene and goes into the prompt. Change the body in the Story bible.</p>
+              <p className="small dim" style={{ margin: '6px 0 0' }}>{autoKey || shot.anim?.[sel.id]?.length ? `Sets a pose key at ${(t * shot.duration).toFixed(1)}s.` : 'Applies to the whole scene (turn on Animate to key it instead).'} Poses go into the prompt.</p>
             </Section>
           )}
+          {tab === 'direct' && <DirectPanel shot={shot} project={project} />}
+          {tab === 'light' && <LightPanel shot={shot} project={project} selected={sel?.kind === 'light' ? sel.id : null} onSelectLight={(id) => stage.current?.select({ kind: 'light', id })} />}
+          {tab === 'shot' && <>
           <Section title="Shot size">
             <div className="gal">
               {SHOT_SIZES.map((s) => <VariantThumb key={s.id} project={project} shot={shot} variant={{ size: s.id }} label={`${s.short} · ${s.label}`} on={shot.size === s.id} onPick={() => pick({ size: s.id })} />)}
@@ -270,7 +288,7 @@ export default function ShotEditor() {
           </Section>
           <Section title="Camera move" right={<span className="small" style={{ color: '#fbbf24', textTransform: 'none', letterSpacing: 0 }}>{MOVEMENTS.find((m) => m.id === shot.movement)?.label}</span>}>
             <div className="gal four">
-              {MOVEMENTS.map((m) => (
+              {MOVEMENTS.filter((m) => m.id !== 'keyframed').map((m) => (
                 <button key={m.id} className={`gi ${shot.movement === m.id ? 'on' : ''}`} onClick={() => pick({ movement: m.id })} title={m.hint}>
                   <div className="svgw"><MovementIcon id={m.id} width={84} height={52} /></div>
                   <span>{m.label}</span>
@@ -318,6 +336,7 @@ export default function ShotEditor() {
           <Section title="Sound">
             <input className="inp" value={shot.sound || ''} onChange={(e) => patchShot(shot.id, { sound: e.target.value }, { recompute: false })} placeholder="rain on metal, distant sirens" />
           </Section>
+          </>}
           {item && (
             <Section title={`Prompt for ${profile.name}`} right={<Btn sm icon="copy" onClick={async () => { await api.copyText(item.ai || item.text); toast('Prompt copied', 'good'); }}>Copy</Btn>}>
               <div className="promptbox">{item.ai && !item.aiStale ? item.ai : item.text}</div>

@@ -133,10 +133,25 @@ const stripAnsi = (s) => String(s).replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '').repla
 const sub = (s, map) => s.replace(/\{(prompt|promptFile|outfile|model)\}/g, (_m, k) => map[k] ?? '');
 
 ipcMain.handle('ai:run', async (e, job) => {
-  const { jobId, provider, prompt, timeoutMs = 15 * 60 * 1000 } = job;
+  const { jobId, provider, timeoutMs = 15 * 60 * 1000 } = job;
+  let { prompt } = job;
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'afs-'));
   const promptFile = path.join(tmp, 'prompt.md');
   const outFile = path.join(tmp, 'answer.txt');
+  // reference images: written next to the prompt so agent CLIs can look at them
+  const imageFiles = [];
+  for (const [i, im] of (job.images || []).entries()) {
+    const m = String(im.dataUrl || '').match(/^data:image\/(\w+);base64,(.*)$/);
+    if (!m) continue;
+    const f = path.join(tmp, `ref${i + 1}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`);
+    fs.writeFileSync(f, Buffer.from(m[2], 'base64'));
+    imageFiles.push({ file: f, name: path.basename(f), label: im.label || '' });
+  }
+  const mode = provider.imageMode || 'read';
+  if (imageFiles.length && mode !== 'none') {
+    const list = imageFiles.map((x) => `- ${mode === 'at' ? '@' + x.name : x.name}${x.label ? ': ' + x.label : ''}`).join('\n');
+    prompt = `REFERENCE IMAGES (in the current working directory; open and look at each one before answering):\n${list}\n\n${prompt}`;
+  }
   fs.writeFileSync(promptFile, prompt, 'utf8');
   // Long prompts on argv-only CLIs: hand them a short instruction that points at the file instead.
   const argPrompt = !provider.stdin && prompt.length > 6000
@@ -145,6 +160,8 @@ ipcMain.handle('ai:run', async (e, job) => {
   const map = { prompt: argPrompt, promptFile, outfile: outFile, model: provider.model || '' };
   let args = (provider.args || []).map((a) => sub(String(a), map));
   if (provider.model && provider.modelArgs) args = [...provider.modelArgs.map((a) => sub(String(a), map)), ...args];
+  if (imageFiles.length && mode === 'read' && provider.readArgs) args = [...provider.readArgs, ...args];
+  if (imageFiles.length && mode === 'flag' && provider.imageArgs) args = [...imageFiles.flatMap((x) => provider.imageArgs.map((a) => a.replace('{image}', x.file))), ...args];
   const send = (type, text) => { try { e.sender.send('ai:log', { jobId, type, text }); } catch (_) {} };
   send('info', `$ ${provider.cmd} ${args.map((a) => (a.length > 60 ? a.slice(0, 57) + '...' : a)).join(' ')}`);
 
@@ -319,8 +336,8 @@ ipcMain.handle('models:read', (_e, id) => {
   try { return new Uint8Array(fs.readFileSync(path.join(modelsDir(), `${id}.${m.ext}`))); } catch (_) { return null; }
 });
 ipcMain.handle('models:import', async (_e, kind) => {
-  const r = await dialog.showOpenDialog(win, { title: kind === 'set' ? 'Import a 3D set piece' : 'Import a character model', properties: ['openFile', 'multiSelections'],
-    filters: [{ name: '3D models', extensions: ['glb', 'gltf', 'fbx'] }] });
+  const r = await dialog.showOpenDialog(win, { title: kind === 'hdri' ? 'Import an HDRI or 360 panorama' : kind === 'set' ? 'Import a 3D set piece' : 'Import a character model', properties: ['openFile', 'multiSelections'],
+    filters: kind === 'hdri' ? [{ name: 'HDRI / panorama', extensions: ['hdr', 'exr', 'jpg', 'jpeg', 'png'] }] : [{ name: '3D models', extensions: ['glb', 'gltf', 'fbx'] }] });
   if (r.canceled) return [];
   return r.filePaths.map((p) => addModel(fs.readFileSync(p), { name: path.basename(p).replace(/\.[^.]+$/, ''), ext: path.extname(p).slice(1), kind, source: 'upload' }));
 });
@@ -377,4 +394,13 @@ ipcMain.handle('tripo:download', async (_e, { url, meta }) => {
   const buf = Buffer.from(await res.arrayBuffer());
   const ext = (url.split('?')[0].split('.').pop() || 'glb').toLowerCase();
   return addModel(buf, { ...meta, ext: ['glb', 'gltf', 'fbx'].includes(ext) ? ext : 'glb', source: 'tripo' });
+});
+
+// ---------- save a binary file (animatic videos)
+ipcMain.handle('file:saveBinary', async (_e, { data, defaultName, filters }) => {
+  const r = await dialog.showSaveDialog(win, { title: 'Save', defaultPath: defaultName, filters });
+  if (r.canceled || !r.filePath) return null;
+  fs.writeFileSync(r.filePath, Buffer.from(data));
+  shell.showItemInFolder(r.filePath);
+  return r.filePath;
 });

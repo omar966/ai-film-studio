@@ -2,6 +2,8 @@
 import { lookById, TEXTURES, PACING, lensFeel, platformAspect } from '../film/vocab.js';
 import { analyzeFrame } from '../three/thumbs.js';
 import { describeMove } from '../film/camera.js';
+import { motionPhrases, layoutAt } from '../film/anim.js';
+import { describeLighting } from '../three/lighting.js';
 
 export const titleCase = (s) => String(s || '').toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase()).replace(/'S\b/g, "'s");
 
@@ -34,8 +36,9 @@ export function costumeFor(project, charId, sceneId) {
 export function planRefs(project, shots, profile) {
   const max = profile.limits?.maxImages ?? 4;
   const tagFmt = profile.references?.imageTag || '@Image{n}';
-  const order = profile.references?.order || ['character', 'costume', 'location', 'prop'];
-  const cands = { character: [], costume: [], location: [], prop: [] };
+  const base = profile.references?.order || ['character', 'costume', 'location', 'prop'];
+  const order = [...base, ...['character', 'costume', 'location', 'frame', 'style'].filter((k) => !base.includes(k))];
+  const cands = { character: [], costume: [], location: [], prop: [], frame: [], style: [] };
   const missing = [];
   const seen = new Set();
   const addCand = (kind, entity, ref, label) => {
@@ -63,6 +66,12 @@ export function planRefs(project, shots, profile) {
     if (loc?.refs?.length) addCand('location', loc, loc.refs.find((r) => r.slot === 'establishing') || loc.refs[0], `the ${titleCase(loc.name)}`);
     else if (loc && !missing.includes(loc.name)) missing.push(loc.name);
   }
+  for (const shot of shots) if (shot.refImage) addCand('frame', { id: shot.id }, shot.refImage, 'the reference frame for the composition and lighting');
+  const sendRefs = (project.direction.refs || []).filter((r) => r.send !== false);
+  const roleCount = {};
+  sendRefs.forEach((r) => { roleCount[r.role || 'style'] = (roleCount[r.role || 'style'] || 0) + 1; });
+  const seenRole = {};
+  sendRefs.forEach((r) => { const role = r.role || 'style'; seenRole[role] = (seenRole[role] || 0) + 1; addCand('style', { id: 'style' }, { ...r, slot: r.id }, `${role} reference${roleCount[role] > 1 ? ' ' + seenRole[role] : ''} (match its ${role === 'style' ? 'look and grade' : role === 'location' ? 'place' : role === 'character' ? 'character look' : role})`); });
   const ordered = order.flatMap((k) => cands[k] || []);
   const picked = ordered.slice(0, max).map((c, i) => ({ ...c, n: i + 1, tag: tagFmt.replace('{n}', i + 1) }));
   const dropped = ordered.length - picked.length;
@@ -101,13 +110,28 @@ function compositionPhrase(project, shot) {
 
 function cameraPhrase(project, shot, profile) {
   const v = profile.vocab?.movement || {};
-  const move = shot.movement || describeMove(shot.camera);
+  let move = shot.movement || describeMove(shot.camera);
+  if (move === 'keyframed') move = describeMove(shot.camera);
+  if (move === 'keyframed') move = 'static';
   let p = v[move] || move;
   const speed = (PACING.find((x) => x.id === project.direction.pacing) || PACING[1]).speed;
   if (/slowly/.test(p) && speed !== 'slowly') p = p.replace('slowly', speed);
   const focus = project.bible.characters.find((c) => c.id === shot.subjects?.[0]);
   if (focus && /push|orbit|track|zoom in/i.test(p)) p += /orbit/i.test(p) ? '' : ` toward ${titleCase(focus.name)}`;
   return p;
+}
+
+function motionText(project, shot) {
+  try { const m = motionPhrases(project, shot, (t) => analyzeFrame(project, shot, t)); return m ? m.replace(/([^.])$/, '$1.') : ''; } catch (_) { return ''; }
+}
+function lightingText(project, shot, sc) {
+  const base = timePhrase(sc.time);
+  const L = project.layouts[shot.sceneId]?.lighting;
+  if (!L) return base.replace(/^./, (c) => c.toUpperCase());
+  const lay = layoutAt(project.layouts[shot.sceneId], shot, 0);
+  const f = lay?.characters?.[shot.subjects?.[0]] || Object.values(lay?.characters || {})[0];
+  const d = describeLighting(L.env, L.lights, f ? [f.x, 1.4, f.z] : [0, 1.4, 0], shot.camera.start.pos);
+  return [base, d].filter(Boolean).join(', ').replace(/^./, (c) => c.toUpperCase());
 }
 
 export function shotVars(project, shot, profile, plan, { brief = false } = {}) {
@@ -129,11 +153,11 @@ export function shotVars(project, shot, profile, plan, { brief = false } = {}) {
     angle: vocab.angle?.[shot.angle] || shot.angle,
     lens: `${Math.round(lens)}mm lens (${lensFeel(lens)})${lens >= 85 ? ', shallow depth of field' : ''}`,
     subjects: subjectPhrase(project, shot, plan, profile, { brief }),
-    action: (shot.action || '').trim().replace(/([^.!?])$/, '$1.'),
+    action: [(shot.action || '').trim().replace(/([^.!?])$/, '$1.'), motionText(project, shot)].filter(Boolean).join(' '),
     setting: `${ie}, ${loc ? `the ${titleCase(loc.name)}` : titleCase(sc.location || '')}${locRef ? ` (${locRef.tag})` : ''}${loc?.description ? `, ${loc.description.replace(/\.$/, '')}` : ''}`,
     composition: compositionPhrase(project, shot),
     camera: cameraPhrase(project, shot, profile),
-    lighting: timePhrase(sc.time).replace(/^./, (c) => c.toUpperCase()),
+    lighting: lightingText(project, shot, sc),
     style: [look.prompt, tex?.prompt, d.realism === 'stylized' ? 'stylized' : 'photorealistic, cinematic', d.genres?.length ? `${d.genres.join(' / ').toLowerCase()} tone` : '', d.era].filter(Boolean).join(', '),
     dialogue: dlg.length ? (profile.features?.dialogue
       ? dlg.map((x) => `${titleCase(x.speaker || 'Someone')} says: "${x.line}"`).join(' ')

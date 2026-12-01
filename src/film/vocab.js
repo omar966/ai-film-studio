@@ -46,6 +46,7 @@ export const MOVEMENTS = [
   { id: 'handheld', label: 'Handheld', hint: 'Raw, documentary energy' },
   { id: 'whip-pan', label: 'Whip pan', hint: 'Fast snap to the next subject' },
   { id: 'drone-flyover', label: 'Drone flyover', hint: 'Sweep in from above' },
+  { id: 'keyframed', label: 'Keyframed', hint: 'Your own camera keyframes' },
 ];
 
 export const LENSES = [14, 18, 24, 35, 50, 85, 135, 200];
@@ -109,7 +110,19 @@ export const LOOKS = [
     sky: ['#6fc3ff', '#d9f3ff'], key: '#fff6e0', fill: '#8fb8ff', ambient: 0.8, fog: '#cdeaff', ground: '#8fc27a',
     prompt: 'vivid anime-inspired style, cel-shaded look, saturated sky blues, crisp outlines, expressive lighting' },
 ];
-export const lookById = (id) => LOOKS.find((l) => l.id === id) || LOOKS[1];
+let customLook = null; // built from the user's reference images (Direction, mood board)
+export const setCustomLook = (l) => { customLook = l; };
+export const lookById = (id) => (id === 'custom' && customLook) || LOOKS.find((l) => l.id === id) || LOOKS[1];
+
+// A look derived from a reference palette
+export function lookFromPalette(palette, prompt) {
+  const lum = (h) => { const n = parseInt(h.slice(1), 16); return (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; };
+  const sorted = [...palette].sort((a, b) => lum(a) - lum(b));
+  const dark = sorted[0], light = sorted[sorted.length - 1], mid = sorted[Math.floor(sorted.length / 2)];
+  const avg = palette.reduce((n, c) => n + lum(c), 0) / palette.length;
+  return { id: 'custom', name: 'From your references', palette, sky: [mid, light], key: light, fill: sorted[1] || mid, ambient: Math.min(0.85, 0.2 + avg * 0.8), fog: mid, ground: dark,
+    prompt: prompt || 'color palette, lighting and mood matching the reference images' };
+}
 
 export const GENRES = ['Drama', 'Thriller', 'Horror', 'Comedy', 'Sci-Fi', 'Fantasy', 'Action', 'Romance', 'Mystery', 'Documentary-style', 'Music video', 'Commercial', 'Animation'];
 

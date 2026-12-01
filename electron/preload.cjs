@@ -57,6 +57,7 @@ contextBridge.exposeInMainWorld('api', {
   openPlatformsFolder: () => ipcRenderer.invoke('platforms:openFolder'),
   // export
   exportFolder: (files, suggestedName) => ipcRenderer.invoke('export:folder', files, suggestedName),
+  saveBinary: (a) => ipcRenderer.invoke('file:saveBinary', a),
   copyText: (t) => ipcRenderer.invoke('clipboard:write', t),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
 });

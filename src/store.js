@@ -4,6 +4,7 @@ import { api } from './api.js';
 import { uid } from './script/parse.js';
 import { mergeProviders } from './ai/providers.js';
 import { refreshLibrary } from './three/models.js';
+import { setCustomLook, lookFromPalette } from './film/vocab.js';
 
 export const defaultDirection = () => ({
   answered: false,
@@ -19,6 +20,10 @@ export const defaultDirection = () => ({
   era: '',
   references: '',
   notes: '',
+  refs: [],          // mood board: { id, dataUrl, path, name, role: style | lighting | color | composition, send: bool }
+  palette: [],
+  customLookPrompt: '',
+  envPreset: 'look',
 });
 
 export const newProject = () => ({
@@ -106,10 +111,15 @@ export const useStore = create((set, get) => ({
 export const getProject = () => useStore.getState().project;
 export const update = (fn, opts) => useStore.getState().update(fn, opts);
 
+// keep the custom look (from reference images) in sync with the project
+const syncLook = (p) => setCustomLook(p.direction?.palette?.length ? lookFromPalette(p.direction.palette, p.direction.customLookPrompt) : null);
+syncLook(useStore.getState().project);
+
 // autosave
 let saveTimer = null;
 useStore.subscribe((s, prev) => {
   if (s.project === prev.project) return;
+  if (s.project.direction !== prev.project.direction) syncLook(s.project);
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => api.autosave(JSON.stringify(useStore.getState().project)), 900);
 });

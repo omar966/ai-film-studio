@@ -45,6 +45,31 @@ export const POSES = [
 ];
 export const poseById = (id) => POSES.find((p) => p.id === id) || POSES[0];
 
+// ---- pose blending (for animation)
+const SEGS = ['spine', 'head', 'upperArmL', 'lowerArmL', 'upperArmR', 'lowerArmR', 'upperLegL', 'lowerLegL', 'upperLegR', 'lowerLegR'];
+const swapLR = (k) => (k.endsWith('L') ? k.slice(0, -1) + 'R' : k.endsWith('R') ? k.slice(0, -1) + 'L' : k);
+export function mirrorDirs(dirs) {
+  const out = {};
+  for (const k of Object.keys(dirs)) { const d = dirs[k]; out[swapLR(k)] = new THREE.Vector3(-d.x, d.y, d.z); }
+  return out;
+}
+export const dirsOf = (pose) => (pose && pose.dirs ? pose.dirs : poseById(pose).dirs);
+export function blendDirs(a, b, f) {
+  const out = {};
+  for (const k of SEGS) {
+    const da = a[k], db = b[k];
+    if (da && db) out[k] = da.clone().lerp(db, f).normalize();
+    else out[k] = (da || db)?.clone();
+  }
+  return out;
+}
+// Gait: blend between the walk/run pose and its mirror as the character covers ground.
+export function gaitDirs(kind, phase) {
+  const base = poseById(kind).dirs;
+  const f = 0.5 + 0.5 * Math.sin(phase);
+  return blendDirs(base, mirrorDirs(base), f);
+}
+
 // ---------- built-in mannequin (FK joints named like our rig slots)
 export function buildMannequin(typeId, color = '#f97362') {
   const b = bodyType(typeId);
@@ -141,7 +166,8 @@ const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _q = new THREE.Quatern
 
 // Pose a model in place. `charRoot` defines character space (faces +Z). Grounds the figure afterwards.
 export function applyPose(charRoot, body, rig, poseId) {
-  const pose = poseById(poseId);
+  const pose = poseId && typeof poseId === 'object' ? { dirs: poseId.dirs || poseId } : poseById(poseId);
+  if (typeof poseId === 'object') poseId = poseId.ground || 'stand';
   rig._rest = rig._rest || Object.fromEntries(Object.entries(rig).filter(([k, o]) => o && o.isObject3D).map(([k, o]) => [k, o.quaternion.clone()]));
   for (const [k, q] of Object.entries(rig._rest)) rig[k].quaternion.copy(q);
   body.position.y = 0;

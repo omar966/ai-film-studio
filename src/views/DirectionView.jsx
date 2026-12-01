@@ -6,7 +6,82 @@ import { LOOKS, GENRES, ASPECTS, CAMERA_STYLES, COVERAGE, PACING, LENS_FEEL, TEX
 import { computeCamera, autoBlocking } from '../film/camera.js';
 import { useFrame } from '../three/thumbs.js';
 import { aiSuggestDirection } from '../ai/tasks.js';
-import { aiReady } from '../ai/run.js';
+import { aiReady, canSee } from '../ai/run.js';
+import { api } from '../api.js';
+import { prepImage, filesToImages } from '../script/importer.js';
+import { paletteFromImages } from '../film/palette.js';
+import { ENV_PRESETS } from '../three/lighting.js';
+import { lookFromPalette } from '../film/vocab.js';
+import { Icon as Ic } from '../components/ui.jsx';
+
+const ROLES = [{ id: 'style', label: 'Style' }, { id: 'lighting', label: 'Lighting' }, { id: 'color', label: 'Color' }, { id: 'composition', label: 'Composition' }, { id: 'character', label: 'Character look' }, { id: 'location', label: 'Place' }];
+
+function MoodBoard({ project }) {
+  const d = project.direction;
+  const toast = useStore((s) => s.toast);
+  const [over, setOver] = useState(false);
+  const refs = d.refs || [];
+  const add = async (imgs) => {
+    if (!imgs?.length) return;
+    const prepped = (await Promise.all(imgs.map((im) => prepImage(im, 'mood')))).filter(Boolean).map((r) => ({ ...r, role: 'style', send: true }));
+    const all = [...refs, ...prepped];
+    const palette = await paletteFromImages(all, 5);
+    update((p) => { p.direction.refs = all; p.direction.palette = palette; p.direction.answered = true; });
+  };
+  const remove = async (id) => {
+    const all = refs.filter((r) => r.id !== id);
+    const palette = await paletteFromImages(all, 5);
+    update((p) => { p.direction.refs = all; p.direction.palette = palette; if (!all.length && p.direction.look === 'custom') p.direction.look = 'golden-natural'; });
+  };
+  const patch = (id, k, v) => update((p) => { p.direction.refs.find((r) => r.id === id)[k] = v; });
+  return (
+    <div className="section">
+      <h2><span className="tag">0</span>Reference images <span className="small dim" style={{ fontWeight: 400 }}>(optional, but powerful)</span></h2>
+      <p>Drop stills from films, photos, paintings or AI images for the style, lighting, color and composition you want. The AI studies them, the palette becomes a look for the previz, and they can be sent to the video model as style references.</p>
+      <div className={`dropzone ${over ? 'over' : ''}`} style={{ padding: refs.length ? 12 : 30, textAlign: refs.length ? 'left' : 'center' }}
+        onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+        onDrop={async (e) => { e.preventDefault(); setOver(false); add(await filesToImages(e.dataTransfer.files, api)); }}>
+        {refs.length ? (
+          <div className="slots" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(170px, 1fr))' }}>
+            {refs.map((r) => (
+              <div key={r.id} className="card" style={{ padding: 0, overflow: 'hidden' }}>
+                <div style={{ position: 'relative' }}>
+                  <img src={r.dataUrl} alt="" style={{ width: '100%', aspectRatio: '16/10', objectFit: 'cover', display: 'block' }} />
+                  <button className="btn sm" style={{ position: 'absolute', top: 6, right: 6, padding: '2px 6px' }} onClick={() => remove(r.id)}><Ic name="close" size={12} /></button>
+                </div>
+                <div style={{ padding: 8 }} className="col">
+                  <select className="inp" style={{ padding: '3px 6px' }} value={r.role} onChange={(e) => patch(r.id, 'role', e.target.value)}>{ROLES.map((x) => <option key={x.id} value={x.id}>{x.label} reference</option>)}</select>
+                  <label className="row small"><input type="checkbox" checked={r.send !== false} onChange={(e) => patch(r.id, 'send', e.target.checked)} /> Send with video prompts</label>
+                </div>
+              </div>
+            ))}
+            <button className="slot" style={{ aspectRatio: 'auto', minHeight: 150 }} onClick={async () => add(await api.openImages())}><Ic name="plus" size={20} /><div>Add images</div></button>
+          </div>
+        ) : (
+          <>
+            <Ic name="image" size={32} />
+            <div style={{ margin: '8px 0 12px' }} className="muted">Drop reference images here</div>
+            <Btn icon="open" onClick={async () => add(await api.openImages())}>Choose images</Btn>
+          </>
+        )}
+      </div>
+      {d.palette?.length > 0 && (
+        <div className="row" style={{ marginTop: 12 }}>
+          <span className="small muted">Palette from your references</span>
+          <div style={{ display: 'flex', borderRadius: 8, overflow: 'hidden', border: '1px solid var(--line2)' }}>{d.palette.map((c) => <span key={c} title={c} style={{ width: 44, height: 26, background: c }} />)}</div>
+          <Btn sm kind={d.look === 'custom' ? 'primary' : ''} onClick={() => update((p) => { p.direction.look = 'custom'; })}>{d.look === 'custom' ? 'Using it as the look' : 'Use as the look'}</Btn>
+          {refs.length > 0 && !canSee() && <span className="small" style={{ color: 'var(--accent)' }}>Your AI engine can't see images; Claude Code, Codex or Gemini can.</span>}
+        </div>
+      )}
+      {d.look === 'custom' && (
+        <div style={{ marginTop: 10 }}>
+          <label className="lbl">Look description used in prompts (the AI writes this from your references)</label>
+          <input className="inp" value={d.customLookPrompt || ''} onChange={(e) => update((p) => { p.direction.customLookPrompt = e.target.value; })} placeholder="e.g. desaturated teal shadows, warm practical highlights, soft haze, 35mm grain" />
+        </div>
+      )}
+    </div>
+  );
+}
 
 const DEMO_CHARS = [{ id: 'demo-a', name: 'A', color: '#f97362' }, { id: 'demo-b', name: 'B', color: '#5eb1ff' }];
 
@@ -63,11 +138,13 @@ export default function DirectionView() {
           <h1>Direction</h1>
           <p className="sub" style={{ margin: 0 }}>Answer by picking pictures. These choices drive the previz lighting, the shot planning and every prompt.</p>
         </div>
-        <Btn kind="ai" icon="sparkle" onClick={suggest} disabled={busy || !project.scenes.length || !aiReady()} title={!aiReady() ? 'Set up an AI engine in Settings' : ''}>
-          {busy ? 'Reading the script...' : 'Suggest from my script'}
+        <Btn kind="ai" icon="sparkle" onClick={suggest} disabled={busy || (!project.scenes.length && !(d.refs || []).length) || !aiReady()} title={!aiReady() ? 'Set up an AI engine in Settings' : ''}>
+          {busy ? 'Studying...' : (d.refs || []).length ? 'Suggest from my script and references' : 'Suggest from my script'}
         </Btn>
         <Btn kind="primary" icon="bible" onClick={() => setView('bible')}>Next: Story bible</Btn>
       </div>
+
+      <MoodBoard project={project} />
 
       <Q n="1" title="What kind of film is it?">
         <Chips multi options={GENRES} value={d.genres} onChange={(v) => set('genres', v)} />
@@ -75,7 +152,7 @@ export default function DirectionView() {
 
       <Q n="2" title="Pick the look" hint="Each option is your own scene lit in that style. It sets the palette, lighting and grade.">
         <div className="opts">
-          {LOOKS.map((l) => (
+          {[...(d.palette?.length ? [lookFromPalette(d.palette, d.customLookPrompt)] : []), ...LOOKS].map((l) => (
             <button key={l.id} className={`opt ${d.look === l.id ? 'on' : ''}`} onClick={() => set('look', l.id)}>
               <div className="vis"><DemoFrame demo={demo} look={l} aspect={16 / 9} /></div>
               <div className="swatches">{l.palette.map((c) => <i key={c} style={{ background: c }} />)}</div>
@@ -83,6 +160,10 @@ export default function DirectionView() {
             </button>
           ))}
         </div>
+      </Q>
+
+      <Q n="2b" title="Lighting environment" hint="The default light and sky for every scene. Scenes can override it in the 3D editor's Light tab.">
+        <Chips options={ENV_PRESETS.map((e) => ({ id: e.id, label: e.label, hint: e.phrase || e.hint }))} value={d.envPreset || 'look'} onChange={(v) => set('envPreset', v)} />
       </Q>
 
       <Q n="3" title="Frame shape">

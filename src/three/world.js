@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { vfovDeg } from '../film/camera.js';
 import { buildMannequin, findRig, applyPose, bodyType } from './rig.js';
 import { getLoaded, loadModel, instantiate } from './models.js';
+import { environmentFor, makeLight, placeLight } from './lighting.js';
 
 export const LABEL_LAYER = 1;   // only the director view sees labels and gizmos
 const DEG = Math.PI / 180;
@@ -148,6 +149,10 @@ export class World {
     this.hemi = new THREE.HemisphereLight('#ffffff', '#444444', 1);
     this.scene.add(this.key, this.key.target, this.fill, this.hemi);
     this.sig = '';
+    this.lightGroup = new THREE.Group();
+    this.scene.add(this.lightGroup);
+    this.lights = new Map();
+    this.lookLevels = { key: 1, fill: 1, hemi: 1 };
   }
 
   // set + lighting depend on look + interior/exterior + time
@@ -175,6 +180,9 @@ export class World {
     this.key.position.set(Math.cos(elev * DEG) * Math.sin(az * DEG) * 20, Math.sin(elev * DEG) * 20, Math.cos(elev * DEG) * Math.cos(az * DEG) * 20);
     this.fill.color.set(look.fill); this.fill.intensity = night ? 0.9 : 0.55;
     this.fill.position.set(-12, 6, -8);
+    this.lookLevels = { key: this.key.intensity, fill: this.fill.intensity, hemi: this.hemi.intensity };
+    this.bgLook = this.scene.background;
+    this.litSig = '';
 
     // rebuild set
     this.setGroup.clear();
@@ -201,6 +209,35 @@ export class World {
       if (m) { m.rotation.y = ((set.yaw || 0) * Math.PI) / 180; this.setGroup.add(m); }
     }
     this.palette = look.palette;
+  }
+
+  // Scene lighting: environment (HDRI), how much of the look's default light to keep, and custom lights.
+  setLighting(renderer, lighting = {}, onReady) {
+    const env = lighting.env || { preset: 'look' };
+    const lights = lighting.lights || [];
+    const k = lighting.lookLights ?? 1;
+    this.key.intensity = this.lookLevels.key * k;
+    this.fill.intensity = this.lookLevels.fill * k;
+    const e = renderer ? environmentFor(renderer, env, onReady) : null;
+    this.scene.environment = e ? e.env : null;
+    this.scene.environmentIntensity = env.intensity ?? 1;
+    this.scene.environmentRotation = new THREE.Euler(0, ((env.rotation || 0) * Math.PI) / 180, 0);
+    this.hemi.intensity = this.lookLevels.hemi * (e ? Math.min(k, 0.3) : k);
+    this.scene.background = e && env.background ? e.bg : this.bgLook;
+    this.scene.backgroundRotation = new THREE.Euler(0, ((env.rotation || 0) * Math.PI) / 180, 0);
+    if (renderer) renderer.toneMappingExposure = env.exposure ?? 1;
+    const wanted = new Set(lights.map((l) => l.id));
+    for (const [id, o] of this.lights) if (!wanted.has(id)) { this.lightGroup.remove(o); if (o.userData.light.target) o.userData.light.target.removeFromParent(); this.lights.delete(id); }
+    for (const L of lights) {
+      const sig = `${L.type}|${L.color}|${L.intensity}|${L.angle}|${L.softness}|${L.width}|${L.height}|${L.shadows}`;
+      let o = this.lights.get(L.id);
+      if (!o || o.userData.sig !== sig) {
+        if (o) { this.lightGroup.remove(o); o.userData.light.target?.removeFromParent(); }
+        o = makeLight(L); o.userData.sig = sig;
+        this.lights.set(L.id, o); this.lightGroup.add(o);
+      }
+      placeLight(o, L);
+    }
   }
 
   setLayout(layout, characters) {

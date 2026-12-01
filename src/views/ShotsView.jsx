@@ -8,6 +8,7 @@ import { patchShot, addShot, duplicateShot, deleteShot, moveShot } from '../film
 import { aiShots, quickShots, runSequential } from '../ai/tasks.js';
 import { aiReady } from '../ai/run.js';
 import { titleCase } from '../export/promptBuilder.js';
+import { AnimaticDialog } from '../components/Animatic.jsx';
 
 function SpecSelect({ value, options, onChange, cls = '' }) {
   return (
@@ -76,6 +77,7 @@ export default function ShotsView() {
   const toast = useStore((s) => s.toast);
   const [busy, setBusy] = useState(null);
   const [filter, setFilter] = useState('all');
+  const [animatic, setAnimatic] = useState(false);
   const ready = aiReady();
 
   const aiAll = async () => {
@@ -109,8 +111,10 @@ export default function ShotsView() {
         </select>
         <Btn icon="bolt" onClick={() => { quickShots(); toast('Quick shot list created (offline)', 'good'); }} title="Rule-based shot list from your direction choices; no AI needed">Quick shot list</Btn>
         <Btn kind="ai" icon="sparkle" onClick={aiAll} disabled={!!busy || !ready} title={!ready ? 'Set up an AI engine in Settings' : ''}>{busy === 'all' ? 'Planning all scenes...' : 'AI plan all scenes'}</Btn>
+        <Btn icon="film" onClick={() => setAnimatic(true)} disabled={!project.shots.length}>Animatic</Btn>
         <Btn kind="primary" icon="export" onClick={() => setView('export')}>Next: Export</Btn>
       </div>
+      {animatic && <AnimaticDialog onClose={() => setAnimatic(false)} sceneId={filter !== 'all' ? filter : null} />}
       {scenes.map((sc) => {
         const shots = project.shots.filter((s) => s.sceneId === sc.id);
         return (

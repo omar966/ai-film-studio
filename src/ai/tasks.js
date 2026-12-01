@@ -3,6 +3,10 @@ import { runAI } from './run.js';
 import { useStore, update, getProject } from '../store.js';
 import { LOOKS, CAMERA_STYLES, COVERAGE, PACING, LENS_FEEL, TEXTURES, ASPECTS, GENRES, SHOT_SIZES, ANGLES, MOVEMENTS, lookById } from '../film/vocab.js';
 import { POSES } from '../three/rig.js';
+import { ENV_PRESETS, LIGHT_SETUPS, buildSetup } from '../three/lighting.js';
+import { layoutAt, framingLayout } from '../film/anim.js';
+import { computeCamera, describeMove } from '../film/camera.js';
+import { aspectValue } from '../film/vocab.js';
 import { reframe } from '../film/shotOps.js';
 import { mergeBible, heuristicBible, heuristicShots, normalizeShot, setSceneShots, sceneCharacterIds, ensureLayout, recomputeRefSlots } from '../film/breakdown.js';
 
@@ -34,14 +38,21 @@ export function directionSummary(d) {
 }
 
 // 1) Suggest a direction from the script
+export const moodImages = (p) => (p.direction.refs || []).map((r) => ({ dataUrl: r.dataUrl, label: `${r.role || 'style'} reference` }));
+
 export async function aiSuggestDirection() {
   const p = getProject();
-  const prompt = `You are an award-winning film director and production designer. Read this screenplay and propose the overall direction for an AI-generated film.
+  const imgs = moodImages(p);
+  const prompt = `You are an award-winning film director and production designer. ${p.scenes.length ? 'Read this screenplay' : 'Study the reference images'} and propose the overall direction for an AI-generated film.${imgs.length ? `
+
+The director attached ${imgs.length} reference image(s) (style, lighting, color or composition references). Treat them as the strongest guide: match their look, lighting, palette and texture. If none of the preset looks fits them, use "custom" and describe the look in "lookPrompt".` : ''}
 
 Return ONLY a JSON object, no prose, with exactly these keys:
 {
   "genres": [up to 3 of: ${GENRES.map((g) => JSON.stringify(g)).join(', ')}],
-  "look": one of ${LOOKS.map((l) => `"${l.id}" (${l.name})`).join(', ')},
+  "look": one of ${LOOKS.map((l) => `"${l.id}" (${l.name})`).join(', ')}${imgs.length ? ', or "custom"' : ''},
+  "lookPrompt": "${imgs.length ? 'prompt keywords describing the visual style, lighting and grade of the references' : 'leave empty'}",
+  "envPreset": one of ${ENV_PRESETS.map((e) => `"${e.id}"`).join(', ')} (the lighting environment that best matches),
   "aspect": one of ${ASPECTS.map((a) => `"${a.id}"`).join(', ')},
   "cameraStyle": one of ${CAMERA_STYLES.map((c) => `"${c.id}" (${c.label})`).join(', ')},
   "coverage": one of ${COVERAGE.map((c) => `"${c.id}"`).join(', ')},
@@ -57,10 +68,13 @@ Return ONLY a JSON object, no prose, with exactly these keys:
 
 SCREENPLAY:
 ${scriptBlock(p, 60000)}`;
-  const r = await runAI(prompt, { title: 'Suggest direction', json: true });
+  const r = await runAI(prompt, { title: imgs.length ? 'Direction from your references' : 'Suggest direction', json: true, images: imgs });
   update((d) => {
     const dir = d.direction;
     const valid = (v, list) => list.some((x) => (x.id || x) === v);
+    if (r.look === 'custom' && dir.palette?.length) dir.look = 'custom';
+    if (r.lookPrompt) dir.customLookPrompt = String(r.lookPrompt);
+    if (ENV_PRESETS.some((e) => e.id === r.envPreset)) dir.envPreset = r.envPreset;
     if (Array.isArray(r.genres)) dir.genres = r.genres.filter((g) => GENRES.includes(g));
     for (const [k, list] of [['look', LOOKS], ['aspect', ASPECTS], ['cameraStyle', CAMERA_STYLES], ['coverage', COVERAGE], ['pacing', PACING], ['lensFeel', LENS_FEEL], ['texture', TEXTURES]]) if (valid(r[k], list)) dir[k] = r[k];
     if (r.realism === 'stylized' || r.realism === 'photoreal') dir.realism = r.realism;
@@ -230,8 +244,9 @@ export async function runSequential(tasks, onError) {
 }
 
 // 6) AI blocking: place characters (with poses) and props for a scene
-export async function aiBlocking(sceneId, library = []) {
+export async function aiBlocking(sceneId, library = [], shotId = null) {
   const p = getProject();
+  const images = blockingImages(p, sceneId, shotId);
   const scene = p.scenes.find((s) => s.id === sceneId);
   const ids = sceneCharacterIds(p, scene);
   const chars = p.bible.characters.filter((c) => ids.includes(c.id));
@@ -248,14 +263,16 @@ Location: ${scene.heading}${loc?.description ? ` - ${loc.description}` : ''}
 Poses available: ${POSES.map((x) => x.id).join(', ')}
 Prop types available: table, chair, sofa, bed, door, window, wall, box, car, tree, lamp, pillar${sets.length ? `, and these 3D models (use type "model" with "model": name): ${sets.map((m) => `"${m.name}"`).join(', ')}` : ''}
 
-Block the scene at its key moment: place every character with a pose that fits the action, and add the props and set dressing the action needs (furniture people sit at, doors they enter through, cars they lean on). Keep people at least 0.6 m apart unless touching.
+${images.length ? `Reference images are attached (location photos and/or a reference frame). Match the layout of the place in them: where walls, doors, furniture and windows are, and where people stand in the reference frame.
+
+` : ''}Block the scene at its key moment: place every character with a pose that fits the action, and add the props and set dressing the action needs (furniture people sit at, doors they enter through, cars they lean on). Keep people at least 0.6 m apart unless touching.
 
 Return ONLY JSON:
 {"characters": [{"name": "NAME", "x": 0, "z": 0, "facing": 0, "pose": "stand"}], "props": [{"type": "table", "x": 0, "z": 0, "facing": 0, "model": null}], "notes": "one sentence about the staging"}
 
 SCENE ${scene.number}: ${scene.heading}
 ${scene.text}`;
-  const r = await runAI(prompt, { title: `Blocking: scene ${scene.number}`, json: true });
+  const r = await runAI(prompt, { title: `Blocking: scene ${scene.number}`, json: true, images });
   update((d) => {
     const sc = d.scenes.find((s) => s.id === sceneId);
     ensureLayout(d, sc);
@@ -286,6 +303,115 @@ ${scene.text}`;
       }
     }
     for (const s of d.shots.filter((x) => x.sceneId === sceneId)) reframe(d, s);
+  });
+  return r.notes || '';
+}
+
+function blockingImages(p, sceneId, shotId) {
+  const scene = p.scenes.find((s) => s.id === sceneId);
+  const loc = p.bible.locations.find((l) => l.id === scene?.locationId);
+  const imgs = (loc?.refs || []).slice(0, 3).map((r) => ({ dataUrl: r.dataUrl, label: `location reference: ${loc.name}` }));
+  const shot = p.shots.find((s) => s.id === shotId);
+  if (shot?.refImage) imgs.unshift({ dataUrl: shot.refImage.dataUrl, label: 'reference frame for this shot: match its framing, blocking and lighting' });
+  return imgs;
+}
+
+// 7) Direct a shot with words: blocking, character animation, camera and lighting from a description
+export async function aiDirectShot(shotId, text, library = []) {
+  const p = getProject();
+  const shot = p.shots.find((s) => s.id === shotId);
+  const scene = p.scenes.find((s) => s.id === shot.sceneId);
+  const layout = p.layouts[scene.id] || { characters: {}, props: [] };
+  const L0 = layoutAt(layout, shot, 0);
+  const chars = Object.entries(L0.characters || {}).map(([id, c]) => ({ ...c, ch: p.bible.characters.find((x) => x.id === id) })).filter((c) => c.ch);
+  const others = p.bible.characters.filter((c) => !chars.some((x) => x.ch.id === c.id));
+  const images = [...blockingImages(p, scene.id, shotId), ...moodImages(p).slice(0, 2)];
+  const pf = useStore.getState().platforms.find((x) => x.id === p.platformId);
+  const prompt = `You are a film director and cinematographer working in a 3D previsualisation tool. Turn the director's description into blocking, character animation, camera and lighting for ONE shot.
+
+DIRECTOR SAYS: "${text}"
+
+WORLD: metres seen from above; x to the right, y up, z toward the audience. ${scene.intExt.startsWith('EXT') ? 'Exterior, keep action within 10 m of the origin.' : 'Interior room 14 x 14 m centred on the origin (walls at x=-7, x=7, z=-7).'} Average eye height 1.6 m.
+Facing in degrees: 0 = toward +z, 90 = toward +x, -90 = toward -x, 180 = toward -z, or the NAME of who they look at.
+Scene ${scene.number}: ${scene.heading}
+${scene.text.slice(0, 2500)}
+
+CURRENT SHOT ${shot.number}: ${shot.size} ${shot.angle} ${shot.movement} ${shot.lens}mm, ${shot.duration}s. Action: ${shot.action || '-'}
+CHARACTERS PLACED: ${chars.map((c) => `${c.ch.name} at x=${c.x.toFixed(1)} z=${c.z.toFixed(1)} facing=${Math.round((c.rot * 180) / Math.PI)} pose=${typeof c.pose === 'object' ? c.pose.ground : c.pose || 'stand'}`).join('; ') || 'none'}
+OTHER CHARACTERS (can be added): ${others.map((c) => c.name).join(', ') || 'none'}
+PROPS: ${(layout.props || []).map((x) => `${x.type}${x.modelId ? '(' + (library.find((m) => m.id === x.modelId)?.name || 'model') + ')' : ''} at x=${x.x} z=${x.z}`).join('; ') || 'none'}
+POSES: ${POSES.map((x) => x.id).join(', ')} (use "walk" or "run" while a character travels between keys)
+SHOT SIZES: EWS WS FS MWS MS MCU CU ECU INS · ANGLES: eye low high overhead dutch ots pov aerial · MOVES: static push-in pull-out pan-left pan-right tilt-up tilt-down truck-left truck-right tracking-forward tracking-back orbit-left orbit-right crane-up crane-down zoom-in zoom-out dolly-zoom handheld whip-pan drone-flyover
+LIGHT SETUPS: ${LIGHT_SETUPS.map((x) => x.id).join(', ')} · ENVIRONMENTS: ${ENV_PRESETS.map((x) => x.id).join(', ')}
+DURATION: ${pf?.limits?.minDuration || 2}-${pf?.limits?.maxDuration || 15} seconds
+${images.length ? 'Reference images are attached; match them where relevant.\n' : ''}
+Time "t" is normalised: 0 = start of the shot, 1 = end. Give each moving character keys at the start and the end, and extra keys where they stop, turn or change pose. Use camera_keys only for moves the presets can't express (otherwise leave it empty and pick size/angle/movement).
+
+Return ONLY JSON:
+{
+  "shot": {"size": "MS", "angle": "eye", "movement": "push-in", "lens": 35, "duration": 6, "subjects": ["NAME"], "action": "what happens, present tense"},
+  "characters": [{"name": "NAME", "keys": [{"t": 0, "x": 0, "z": 0, "facing": 0, "pose": "walk"}, {"t": 1, "x": 1, "z": 0, "facing": "OTHER", "pose": "sit"}]}],
+  "camera_keys": [{"t": 0, "pos": [0, 1.6, 4], "target": [0, 1.4, 0], "lens": 35}],
+  "props": [{"type": "chair", "x": 0, "z": 0, "facing": 0}],
+  "lighting": {"setup": "three-point", "environment": "look"},
+  "notes": "one sentence"
+}`;
+  const r = await runAI(prompt, { title: `Direct shot ${shot.number}`, json: true, images });
+  const faceOf = (k, keysByName) => {
+    if (typeof k.facing === 'number' || /^-?\d/.test(String(k.facing))) return (Number(k.facing) * Math.PI) / 180;
+    const other = keysByName[String(k.facing || '').toUpperCase()];
+    if (other) return Math.atan2(other.x - k.x, other.z - k.z);
+    return null;
+  };
+  update((d) => {
+    const s = d.shots.find((x) => x.id === shotId);
+    const sc = d.scenes.find((x) => x.id === s.sceneId);
+    const Lay = d.layouts[sc.id] || (d.layouts[sc.id] = { characters: {}, props: [] });
+    const sh = r.shot || {};
+    for (const k of ['size', 'angle', 'movement', 'action']) if (sh[k]) s[k] = sh[k];
+    if (Number(sh.lens)) s.lens = Number(sh.lens);
+    if (Number(sh.duration)) s.duration = Math.round(Number(sh.duration));
+    // characters and their keys
+    const byName = {};
+    for (const c of r.characters || []) { const k0 = (c.keys || [])[0]; if (k0) byName[String(c.name).toUpperCase()] = k0; }
+    s.anim = s.anim || {};
+    for (const c of r.characters || []) {
+      const ch = d.bible.characters.find((x) => x.name.toUpperCase() === String(c.name || '').toUpperCase());
+      if (!ch || !Array.isArray(c.keys) || !c.keys.length) continue;
+      const keys = c.keys.map((k) => {
+        const rot = faceOf(k, byName);
+        return { t: Math.max(0, Math.min(1, Number(k.t) || 0)), x: +Number(k.x || 0).toFixed(2), z: +Number(k.z || 0).toFixed(2), rot: rot == null ? 0 : +rot.toFixed(4), pose: POSES.some((x) => x.id === k.pose) ? k.pose : 'stand' };
+      }).sort((a, b) => a.t - b.t);
+      if (!Lay.characters[ch.id]) Lay.characters[ch.id] = { x: keys[0].x, z: keys[0].z, rot: keys[0].rot, pose: keys[0].pose };
+      if (keys.length === 1) { Lay.characters[ch.id] = { ...Lay.characters[ch.id], ...keys[0] }; delete Lay.characters[ch.id].t; delete s.anim[ch.id]; }
+      else s.anim[ch.id] = keys;
+    }
+    if (Array.isArray(sh.subjects)) s.subjects = sh.subjects.map((n) => d.bible.characters.find((c) => c.name.toUpperCase() === String(n).toUpperCase())?.id).filter(Boolean);
+    for (const pr of r.props || []) {
+      const types = ['table', 'chair', 'sofa', 'bed', 'door', 'window', 'wall', 'box', 'car', 'tree', 'lamp', 'pillar'];
+      if (types.includes(pr.type)) Lay.props.push({ id: Math.random().toString(36).slice(2, 9), type: pr.type, x: +Number(pr.x || 0).toFixed(2), z: +Number(pr.z || 0).toFixed(2), rot: +((Number(pr.facing) || 0) * Math.PI / 180).toFixed(4), scale: 1 });
+    }
+    // camera
+    const L0 = layoutAt(Lay, s, 0);
+    const ck = (r.camera_keys || []).filter((k) => Array.isArray(k.pos) && Array.isArray(k.target)).map((k) => ({ t: Math.max(0, Math.min(1, Number(k.t) || 0)), pos: k.pos.map(Number), target: k.target.map(Number), lens: Number(k.lens) || s.lens, roll: 0 })).sort((a, b) => a.t - b.t);
+    if (ck.length >= 2) {
+      const { t: _a, ...first } = ck[0]; const { t: _b, ...last } = ck[ck.length - 1];
+      s.camera = { start: first, end: last, mid: ck.slice(1, -1), handheld: s.movement === 'handheld' ? 1 : 0, easing: 'smooth' };
+      s.movement = describeMove(s.camera);
+    } else {
+      const f = framingLayout(Lay, s);
+      s.camera = computeCamera(f.shot, f.layout, aspectValue(d.direction.aspect));
+    }
+    // lighting
+    if (r.lighting) {
+      Lay.lighting = Lay.lighting || { env: { preset: 'look' }, lookLights: 1, lights: [] };
+      if (ENV_PRESETS.some((e) => e.id === r.lighting.environment)) Lay.lighting.env = { ...(Lay.lighting.env || {}), preset: r.lighting.environment };
+      if (LIGHT_SETUPS.some((x) => x.id === r.lighting.setup)) {
+        const focus = L0.characters[s.subjects[0]] || Object.values(L0.characters)[0] || { x: 0, z: 0 };
+        const setup = buildSetup(r.lighting.setup, [focus.x, 1.4, focus.z], s.camera.start.pos);
+        Lay.lighting.lights = setup.lights; Lay.lighting.lookLights = setup.lookLights;
+      }
+    }
   });
   return r.notes || '';
 }

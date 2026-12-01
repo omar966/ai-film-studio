@@ -90,6 +90,17 @@ Each platform is a JSON profile that holds its limits (durations, max reference 
 - **Tripo AI:** add your Tripo API key in **Settings → 3D models** (stored encrypted on your computer). Then, from a character's **3D body → Generate with Tripo AI**, build a textured, auto-rigged character from its reference image or description. Locations can generate a whole **3D set**, and the editor's **Add prop → Generate with Tripo AI** makes any prop. Generated models go into your local model library. If Tripo changes its API, adjust the connector settings there without updating the app.
 - **AI blocking:** in the 3D editor, **AI blocking** has your AI engine read the scene and place every character (with poses) and the props, then re-frames the scene's shots. Undo with Ctrl+Z.
 
+## Animation, directing, lighting and animatics
+
+- **Mood board (Direction step):** drop reference images for style, lighting, color and composition. The app extracts a palette and builds a matching look for the previz. The AI studies the images to suggest the whole direction. Images marked *send* go to the video model as style references.
+- **Keyframes for everything:** the editor timeline has a camera track and one track per character. Turn on **Animate**, move the playhead, then move or turn the camera or a character, or pick a pose, and a key is set. Drag keys to retime them; select one to delete it. Characters walk or run with a gait cycle between keys and blend smoothly between poses. Animation clips in uploaded models can be used too.
+- **Direct with words (Direct tab):** describe the shot ("she walks in from the door and sits; slow push in, warm lamp light"). The AI blocks, animates, frames and lights it. Add a **reference frame** and the AI matches its framing, blocking and light (it's also sent with the prompt).
+- **AI blocking from references:** places everyone and the props using the location photos and the shot's reference frame.
+- **Lighting (Light tab):** 12 built-in HDRI environments, or upload your own (.hdr, .exr, or a 360 .jpg/.png). Adjust intensity, rotation, background and exposure. Add spot, point, soft-panel and sun lights, drag them in the director view, and set color, intensity, beam and softness. One-click setups: three-point, Rembrandt, split, silhouette, low key, high key, practical, moonlight, neon. Lighting is written into the prompts.
+- **Animatics:** render the whole film, one scene or one shot to MP4 (or WebM) at 480p, 720p or 1080p and 24, 25 or 30 fps. Optional shot number and timecode burn-in, dialogue subtitles and scene title cards.
+
+AI engines that can look at images: Claude Code, Codex (ChatGPT) and Gemini CLI.
+
 ## Shortcuts
 `Ctrl+S` save · `Ctrl+Z` / `Ctrl+Y` undo / redo · in the 3D editor: `Space` play, `G` move, `R` rotate, `C` swap views, `Alt+←/→` previous / next shot, `Del` delete prop, `Esc` close.
 

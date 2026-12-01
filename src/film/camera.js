@@ -1,5 +1,6 @@
 // Camera math: turns film language (size, angle, lens, move) into 3D camera keyframes, and back.
 import { SHOT_SIZES } from './vocab.js';
+import { sampleCameraKeys } from './anim.js';
 
 const DEG = Math.PI / 180;
 export const vfov = (mm) => 2 * Math.atan(12 / mm); // full-frame 36x24 sensor
@@ -137,18 +138,10 @@ export function computeCamera(shot, layout, aspect = 16 / 9) {
   return { start: fix(start), end: fix(end), handheld: shot.movement === 'handheld' ? 1 : 0, easing: shot.movement === 'whip-pan' ? 'snap' : 'smooth' };
 }
 
-const easeSmooth = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
-const easeSnap = (t) => (t < 0.35 ? 0 : t > 0.6 ? 1 : easeSmooth((t - 0.35) / 0.25));
 
-// Camera state at normalised time t (0..1)
+// Camera state at normalised time t (0..1), through all keys, plus handheld shake
 export function sampleCamera(cam, t) {
-  const e = cam.easing === 'snap' ? easeSnap(t) : cam.easing === 'linear' ? t : easeSmooth(t);
-  const k = {
-    pos: lerp(cam.start.pos, cam.end.pos, e),
-    target: lerp(cam.start.target, cam.end.target, e),
-    lens: cam.start.lens + (cam.end.lens - cam.start.lens) * e,
-    roll: (cam.start.roll || 0) + ((cam.end.roll || 0) - (cam.start.roll || 0)) * e,
-  };
+  const k = sampleCameraKeys(cam, t);
   if (cam.handheld) {
     const h = cam.handheld, s = t * 40;
     k.pos = add(k.pos, mul([Math.sin(s * 1.3) + Math.sin(s * 2.7) * 0.5, Math.sin(s * 1.9) * 0.7, Math.cos(s * 1.1) * 0.5], 0.012 * h));

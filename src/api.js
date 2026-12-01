@@ -52,6 +52,7 @@ const browserStub = {
   updateModel: async (id, patch) => { const m = memModels.find((x) => x.id === id); Object.assign(m || {}, patch); return m; },
   deleteModel: async (id) => { const i = memModels.findIndex((m) => m.id === id); if (i >= 0) memModels.splice(i, 1); return true; },
   openModelsFolder: async () => false,
+  saveBinary: async ({ data, defaultName }) => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([data])); a.download = defaultName; a.click(); return defaultName; },
   copyText: async (t) => { try { await navigator.clipboard.writeText(t); } catch (_) {} return true; },
   openExternal: async (u) => { window.open(u, '_blank'); return true; },
 };

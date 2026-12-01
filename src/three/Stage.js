@@ -5,8 +5,10 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { World, applyKey, textSprite, LABEL_LAYER } from './world.js';
 import { sampleCamera, vfov } from '../film/camera.js';
+import { layoutAt, hasAnim } from '../film/anim.js';
+import { placeLight } from './lighting.js';
 
-const COLORS = { start: '#4ade80', end: '#f87171', other: '#8b93a7' };
+const COLORS = { start: '#4ade80', end: '#f87171', other: '#8b93a7', mid: '#fbbf24', cur: '#f5b544' };
 
 function camModel(color, scale = 1) {
   const g = new THREE.Group();
@@ -39,7 +41,7 @@ export class Stage {
 
     this.world = new World();
     this.scene = this.world.scene;
-    this.world.onAsset = () => { if (this.data) { this.world.sig = ''; this.world.setEnvironment({ look: this.data.look, intExt: this.data.scene.intExt, time: this.data.scene.time, set: this.data.set }); this.world.setLayout(this.data.layout, this.data.characters); if (this.selection) this._reattach(); } };
+    this.world.onAsset = () => { if (this.data) { this.world.sig = ''; this.world.setEnvironment({ look: this.data.look, intExt: this.data.scene.intExt, time: this.data.scene.time, set: this.data.set }); this.world.setLayout(this.displayLayout(), this.data.characters); this.world.setLighting(this.renderer, this.data.layout.lighting, () => this.world.onAsset()); if (this.selection) this._reattach(); } };
     this.dirCam = new THREE.PerspectiveCamera(45, 1, 0.05, 800);
     this.dirCam.position.set(7, 6, 9);
     this.dirCam.layers.enable(LABEL_LAYER);
@@ -52,7 +54,7 @@ export class Stage {
     this.lensOrbit.enabled = false;
     this.lensOrbit.rotateSpeed = 0.5;
     this.lensOrbit.addEventListener('change', () => this._lensDragged());
-    this.lensOrbit.addEventListener('end', () => this._commitCamera(this.editKey));
+    this.lensOrbit.addEventListener('end', () => this._commitCamera(this.autoKey ? 'cur' : this.editKey));
 
     this.tc = new TransformControls(this.dirCam, this.canvas);
     this.tc.setSize(0.8);
@@ -69,6 +71,12 @@ export class Stage {
       start: new THREE.Mesh(new THREE.SphereGeometry(0.07, 16, 12), new THREE.MeshBasicMaterial({ color: COLORS.start })),
       end: new THREE.Mesh(new THREE.SphereGeometry(0.07, 16, 12), new THREE.MeshBasicMaterial({ color: COLORS.end })),
     };
+    this.camGizmo.cur = camModel(COLORS.cur, 1.15);
+    this.gizmos.add(this.camGizmo.cur);
+    this.camGizmo.cur.userData = { kind: 'cam', which: 'cur' };
+    this.midGroup = new THREE.Group();
+    this.gizmos.add(this.midGroup);
+    this.autoKey = false;
     for (const k of ['start', 'end']) {
       this.camGizmo[k].userData = { kind: 'cam', which: k };
       this.tgtGizmo[k].userData = { kind: 'tgt', which: k };
@@ -117,12 +125,23 @@ export class Stage {
     const first = !this.data || this.data.shot.id !== shot.id;
     this.data = { scene, layout: structuredClone(layout || { characters: {}, props: [] }), characters, look, aspect, shot, set, cam: structuredClone(shot.camera) };
     this.world.setEnvironment({ look, intExt: scene.intExt, time: scene.time, set });
-    this.world.setLayout(this.data.layout, characters);
+    this.world.setLayout(this.displayLayout(), characters);
+    this.world.setLighting(this.renderer, this.data.layout.lighting, () => this.world.onAsset());
+    this._lastT = this.t;
     this.canvas.style.filter = look.mono ? 'grayscale(1) contrast(1.15)' : '';
     this._buildOthers(otherShots);
     this._updateGizmos();
     if (this.selection) this._reattach();
     if (first) this.frameDirector();
+  }
+
+  displayLayout() { return hasAnim(this.data.shot) ? layoutAt(this.data.layout, this.data.shot, this.t) : this.data.layout; }
+  setAutoKey(on) { this.autoKey = on; this.scrub = on ? this.t : null; this._curKey = null; if (this.data) this._updateGizmos(); if (this.selection?.kind === 'cam') this.select(null); }
+  _key(which) {
+    if (which === 'start' || which === 'end') return this.data.cam[which];
+    if (String(which).startsWith('k:')) return this.data.cam.mid?.[Number(which.slice(2))];
+    if (which === 'cur') return this._curKey || (this._curKey = sampleCamera({ ...this.data.cam, handheld: 0 }, this.t));
+    return null;
   }
 
   frameDirector() {
@@ -169,7 +188,7 @@ export class Stage {
 
   _updateGizmos() {
     const cam = this.data.cam;
-    const moving = JSON.stringify(cam.start) !== JSON.stringify(cam.end);
+    const moving = JSON.stringify(cam.start) !== JSON.stringify(cam.end) || (cam.mid || []).length > 0;
     for (const k of ['start', 'end']) {
       const key = cam[k];
       const g = this.camGizmo[k];
@@ -184,6 +203,25 @@ export class Stage {
       if (!(this.dragging && this.selection?.kind === 'tgt' && this.selection.which === k)) this.tgtGizmo[k].position.set(...key.target);
       const vis = k === 'start' || moving;
       g.visible = this.tgtGizmo[k].visible = this.frustum[k].visible = vis;
+    }
+    this.midGroup.clear();
+    (cam.mid || []).forEach((k, i) => {
+      const g = camModel(COLORS.mid, 0.75);
+      const tmp = new THREE.PerspectiveCamera(); applyKey(tmp, k, this.data.aspect);
+      g.position.copy(tmp.position); g.quaternion.copy(tmp.quaternion);
+      g.userData = { kind: 'cam', which: 'k:' + i };
+      g.traverse((o) => { if (!o.userData.kind) o.userData = { kind: 'cam', which: 'k:' + i }; });
+      this.camGizmo['k:' + i] = g;
+      this.midGroup.add(g);
+    });
+    const cg = this.camGizmo.cur;
+    cg.visible = this.autoKey;
+    if (this.autoKey) {
+      const dragCur = this.dragging && this.selection?.which === 'cur';
+      if (!dragCur) this._curKey = sampleCamera({ ...cam, handheld: 0 }, this.t);
+      const tmp = new THREE.PerspectiveCamera(); applyKey(tmp, this._curKey, this.data.aspect);
+      if (!dragCur) cg.position.copy(tmp.position);
+      cg.quaternion.copy(tmp.quaternion);
     }
     if (this.pathLine) { this.gizmos.remove(this.pathLine); this.pathLine.geometry.dispose(); }
     const pts = [];
@@ -206,17 +244,19 @@ export class Stage {
   setTool(t) { this.tool = t; if (this.selection) this._reattach(); }
   play() { this.playing = true; if (this.t >= 0.999) this.t = 0; this.scrub = null; }
   pause() { this.playing = false; }
-  setTime(t) { this.t = t; this.scrub = t; this.playing = false; }
+  setTime(t) { this.t = t; this.scrub = t; this.playing = false; this._curKey = null; if (this.data) { this._updateGizmos(); if (this.main === 'camera') this._syncLensOrbit(); } }
 
   _syncLensOrbit() {
-    const key = this.data.cam[this.editKey];
+    const key = this.autoKey ? this._key('cur') : this._key(this.editKey);
+    if (!key) return;
     applyKey(this.shotCam, key, this.data.aspect);
     this.lensOrbit.target.set(...key.target);
     this.lensOrbit.update();
   }
   _lensDragged() {
     if (this.main !== 'camera' || !this.data) return;
-    const key = this.data.cam[this.editKey];
+    const key = this.autoKey ? this._key('cur') : this._key(this.editKey);
+    if (!key) return;
     key.pos = this.shotCam.position.toArray().map((n) => +n.toFixed(3));
     key.target = this.lensOrbit.target.toArray().map((n) => +n.toFixed(3));
     this._updateGizmos();
@@ -231,6 +271,7 @@ export class Stage {
   _objFor(sel) {
     if (!sel) return null;
     if (sel.kind === 'cam') return this.camGizmo[sel.which];
+    if (sel.kind === 'light') return this.world.lights.get(sel.id);
     if (sel.kind === 'tgt') return this.tgtGizmo[sel.which];
     if (sel.kind === 'character') return this.world.chars.get(sel.id);
     if (sel.kind === 'prop') return this.world.props.get(sel.id);
@@ -259,7 +300,7 @@ export class Stage {
     const ray = new THREE.Raycaster();
     ray.layers.enableAll();
     ray.setFromCamera(new THREE.Vector2((x / this.w) * 2 - 1, -(y / this.h) * 2 + 1), this.dirCam);
-    const targets = [...this.world.chars.values(), ...this.world.props.values(), this.camGizmo.start, this.camGizmo.end, this.tgtGizmo.start, this.tgtGizmo.end, this.others];
+    const targets = [...this.world.chars.values(), ...this.world.props.values(), this.camGizmo.start, this.camGizmo.end, this.camGizmo.cur, this.midGroup, this.tgtGizmo.start, this.tgtGizmo.end, this.others, this.world.lightGroup];
     const hits = ray.intersectObjects(targets, true).filter((h) => h.object.visible && h.object.type !== 'Sprite');
     for (const h of hits) {
       let o = h.object;
@@ -267,7 +308,7 @@ export class Stage {
       if (!o || !o.visible) continue;
       const u = o.userData;
       if (u.kind === 'othershot') { this.cb.onPickShot?.(u.id); return; }
-      if (u.kind === 'cam' || u.kind === 'tgt') { this.select({ kind: u.kind, which: u.which }); this.cb.onEditKey?.(u.which); return; }
+      if (u.kind === 'cam' || u.kind === 'tgt') { this.select({ kind: u.kind, which: u.which }); if (u.which !== 'cur') this.cb.onEditKey?.(u.which); return; }
       this.select({ kind: u.kind, id: u.id });
       return;
     }
@@ -277,14 +318,19 @@ export class Stage {
     const s = this.selection; if (!s || !this.data) return;
     const obj = this._objFor(s);
     const r3 = (v) => v.toArray().map((n) => +n.toFixed(3));
+    if (s.kind === 'light') {
+      const L = (this.data.layout.lighting?.lights || []).find((l) => l.id === s.id);
+      if (L) { Object.assign(L, { x: +obj.position.x.toFixed(3), y: +obj.position.y.toFixed(3), z: +obj.position.z.toFixed(3) }); placeLight(obj, L); }
+      return;
+    }
     if (s.kind === 'cam') {
-      const key = this.data.cam[s.which];
+      const key = this._key(s.which);
       const delta = obj.position.clone().sub(new THREE.Vector3(...key.pos));
       key.pos = r3(obj.position);
       if (this.cb.moveTargetWithCamera?.()) key.target = r3(new THREE.Vector3(...key.target).add(delta));
       this._updateGizmos();
     } else if (s.kind === 'tgt') {
-      this.data.cam[s.which].target = r3(obj.position);
+      this._key(s.which).target = r3(obj.position);
       this._updateGizmos();
     } else if (s.kind === 'character') {
       obj.position.y = 0;
@@ -298,9 +344,13 @@ export class Stage {
   _commitSelection() {
     const s = this.selection; if (!s) return;
     if (s.kind === 'cam' || s.kind === 'tgt') this._commitCamera(s.which);
-    else this.cb.onLayoutChange?.(structuredClone(this.data.layout));
+    else if (s.kind === 'light') this.cb.onLightsChange?.(structuredClone(this.data.layout.lighting.lights));
+    else if (s.kind === 'character' && (this.autoKey || this.data.shot.anim?.[s.id]?.length)) {
+      const o = this.world.chars.get(s.id);
+      this.cb.onCharKey?.(s.id, this.t, { x: +o.position.x.toFixed(3), z: +o.position.z.toFixed(3), rot: +o.rotation.y.toFixed(4) });
+    } else this.cb.onLayoutChange?.(structuredClone(this.data.layout));
   }
-  _commitCamera(which) { this.cb.onCameraChange?.(which, structuredClone(this.data.cam[which])); }
+  _commitCamera(which) { const k = this._key(which); if (k) this.cb.onCameraChange?.(which, structuredClone(k), this.t); }
 
   // ----- rendering
   _insetRect() {
@@ -344,10 +394,14 @@ export class Stage {
       this.cb.onTime?.(this.t);
     }
     let key;
-    if (this.playing || this.scrub !== null) key = sampleCamera(cam, this.t);
-    else key = cam[this.editKey];
-    if (!(this.main === 'camera' && !this.playing && this.scrub === null)) applyKey(this.shotCam, key, this.data.aspect);
-    else { applyKey(this.shotCam, key, this.data.aspect); }
+    if (this.autoKey && !this.playing) key = this._key('cur');
+    else if (this.playing || this.scrub !== null) key = sampleCamera(cam, this.t);
+    else key = this._key(this.editKey) || cam.start;
+    applyKey(this.shotCam, key, this.data.aspect);
+    if (this._lastT !== this.t && hasAnim(this.data.shot) && !this.dragging) {
+      this._lastT = this.t;
+      this.world.setLayout(this.displayLayout(), this.data.characters);
+    }
     if (this.orbit.enabled) this.orbit.update();
 
     const full = { x: 0, y: 0, w: this.w, h: this.h };

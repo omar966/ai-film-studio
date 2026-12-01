@@ -14,7 +14,7 @@ export function aiReady() {
   return !!(p && st.providerStatus[p.id]?.found);
 }
 
-export async function runAI(prompt, { title = 'AI task', providerId, json = false } = {}) {
+export async function runAI(prompt, { title = 'AI task', providerId, json = false, images = [] } = {}) {
   const st = useStore.getState();
   const provider = activeProvider(providerId);
   if (!provider) throw new Error('No AI engine selected. Open Settings, AI Engines.');
@@ -27,7 +27,7 @@ export async function runAI(prompt, { title = 'AI task', providerId, json = fals
   });
   try {
     const { _found, ...clean } = provider;
-    const res = await api.runAI({ jobId, provider: clean, prompt });
+    const res = await api.runAI({ jobId, provider: clean, prompt, images });
     if (!res.ok) throw new Error(res.error || 'AI engine failed');
     useStore.getState().removeJob(jobId);
     return json ? extractJson(res.text) : res.text.trim();
@@ -39,6 +39,7 @@ export async function runAI(prompt, { title = 'AI task', providerId, json = fals
 }
 
 export const cancelJob = (id) => api.cancelAI(id);
+export const canSee = () => (activeProvider()?.imageMode || 'read') !== 'none';
 
 // Pull a JSON object out of a chatty model reply.
 export function extractJson(text) {

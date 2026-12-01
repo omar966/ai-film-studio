@@ -3,10 +3,11 @@ import { computeCamera } from './camera.js';
 import { aspectValue } from './vocab.js';
 import { renumberShots, ensureLayout, normalizeShot } from './breakdown.js';
 import { uid } from '../script/parse.js';
+import { framingLayout } from './anim.js';
 
 export function reframe(d, shot) {
-  const layout = d.layouts[shot.sceneId] || { characters: {} };
-  shot.camera = computeCamera(shot, layout, aspectValue(d.direction.aspect));
+  const f = framingLayout(d.layouts[shot.sceneId] || { characters: {} }, shot);
+  shot.camera = computeCamera(f.shot, f.layout, aspectValue(d.direction.aspect));
 }
 
 // Change shot fields; film-language fields re-frame the camera.
