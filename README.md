@@ -19,8 +19,8 @@ The installer isn't code-signed yet, so Windows SmartScreen may warn you: click 
 
 ### Publishing a new version
 1. Change `"version"` in `package.json` (for example `0.1.1`).
-2. Commit and push a matching tag: `git tag v0.1.1 && git push origin main --tags`.
-3. GitHub Actions (`.github/workflows/release.yml`) builds the Windows installer and publishes the release. Installed apps update themselves.
+2. Commit and push to `main`.
+3. GitHub Actions (`.github/workflows/release.yml`) sees the new version, builds the Windows installer and publishes the release `vX.Y.Z`. Installed apps update themselves. Pushes that don't change the version don't create a release.
 
 ### From source (Windows, macOS, Linux)
 Needs [Node.js 20+](https://nodejs.org).

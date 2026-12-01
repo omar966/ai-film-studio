@@ -1,22 +1,41 @@
-# Builds the Windows installer and publishes it as a GitHub Release whenever a version tag (v0.1.1, v0.2.0...) is pushed.
-# Installed apps pick up the new release automatically.
+# Builds the Windows installer and publishes a GitHub Release whenever main is pushed
+# with a version (package.json "version") that has no release yet. Installed apps update themselves.
 name: Release
 on:
   push:
-    tags: ['v*']
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
 jobs:
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Is this version already released?
+        id: ver
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V=$(node -p "require('./package.json').version")
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"; echo "v$V already released, nothing to do."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@v4
+        if: steps.ver.outputs.skip == 'false'
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - run: npm run release:win
+      - if: steps.ver.outputs.skip == 'false'
+        run: npm ci
+      - if: steps.ver.outputs.skip == 'false'
+        run: npm run release:win
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
