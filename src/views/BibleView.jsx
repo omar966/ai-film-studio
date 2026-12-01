@@ -9,6 +9,8 @@ import { prepImage, filesToImages } from '../script/importer.js';
 import { recomputeRefSlots, refSlotsFor } from '../film/breakdown.js';
 import { uid } from '../script/parse.js';
 import { titleCase } from '../export/promptBuilder.js';
+import { BodySection, SetSection } from '../components/Bodies.jsx';
+import { useEffect } from 'react';
 
 const LIST = { character: 'characters', location: 'locations', costume: 'costumes' };
 
@@ -81,6 +83,7 @@ function CharacterCard({ c, project }) {
       </div>
       <div className="small dim">{nScenes} scenes · {nShots} shots{c.age ? ` · ${c.age}` : ''}</div>
       <textarea className="inp" rows={3} value={c.description || ''} onChange={(e) => set('description', e.target.value)} placeholder="Look: age, build, face, hair, distinctive features" />
+      <BodySection character={c} />
       <RefSlots kind="character" entity={c} />
     </div>
   );
@@ -126,6 +129,7 @@ function LocationCard({ l, project }) {
       <div className="small dim">{scenes.length} scenes: {scenes.map((s) => s.number).join(', ') || '-'}</div>
       <textarea className="inp" rows={3} value={l.description || ''} onChange={(e) => set('description', e.target.value)} placeholder="Architecture, materials, set dressing, atmosphere" />
       <RefSlots kind="location" entity={l} />
+      <SetSection location={l} />
     </div>
   );
 }
@@ -136,6 +140,8 @@ export default function BibleView() {
   const toast = useStore((s) => s.toast);
   const [tab, setTab] = useState('characters');
   const [busy, setBusy] = useState(false);
+  const loadLibrary = useStore((s) => s.loadLibrary);
+  useEffect(() => { loadLibrary(); }, []);
   const { bible } = project;
   const { need, have } = refStats(bible);
   const empty = !bible.characters.length && !bible.locations.length;

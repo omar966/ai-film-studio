@@ -1,6 +1,8 @@
 // Builds the 3D previz world for a scene: set, light (from the art-direction look), mannequins, props.
 import * as THREE from 'three';
 import { vfovDeg } from '../film/camera.js';
+import { buildMannequin, findRig, applyPose, bodyType } from './rig.js';
+import { getLoaded, loadModel, instantiate } from './models.js';
 
 export const LABEL_LAYER = 1;   // only the director view sees labels and gizmos
 const DEG = Math.PI / 180;
@@ -35,27 +37,55 @@ export function textSprite(text, color = '#ffffff') {
 
 const shade = (hex, k) => { const c = new THREE.Color(hex); c.multiplyScalar(k); return c; };
 
-export function makeMannequin(color = '#f97362', name = '') {
+// Default body for a character: from its model setting, or guessed from its description.
+export function characterModel(c) {
+  if (c?.model) return c.model;
+  const d = `${c?.description || ''} ${c?.age || ''}`.toLowerCase();
+  const body = /\b(child|kid|boy|girl|\d\s*-?year-old)\b/.test(d) && !/\b(30|40|50|60|70)s\b/.test(d) ? 'child'
+    : /\b(old|elderly|60s|70s|80s|grandm|grandf)\b/.test(d) ? 'elderly'
+    : /\b(teen|teenage)/.test(d) ? 'teen'
+    : /\b(woman|female|girl|she|her|mother|lady)\b/.test(d) ? 'woman' : 'man';
+  return { kind: 'mannequin', body };
+}
+
+// A posed character: group (placed by blocking) > body (model) + floor ring, facing arrow, label.
+export function makeCharacter(info, pose = 'stand', onAsset) {
+  const color = info?.color || '#cccccc';
+  const model = characterModel(info);
   const g = new THREE.Group();
-  const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.05 });
-  const dark = new THREE.MeshStandardMaterial({ color: shade(color, 0.55), roughness: 0.7 });
-  const add = (geo, m, x, y, z, sx = 1, sy = 1, sz = 1) => { const o = new THREE.Mesh(geo, m); o.position.set(x, y, z); o.scale.set(sx, sy, sz); o.castShadow = true; g.add(o); return o; };
-  add(new THREE.CapsuleGeometry(0.075, 0.72, 4, 10), dark, -0.1, 0.45, 0);
-  add(new THREE.CapsuleGeometry(0.075, 0.72, 4, 10), dark, 0.1, 0.45, 0);
-  add(new THREE.CapsuleGeometry(0.18, 0.42, 4, 14), mat, 0, 1.17, 0, 1, 1, 0.62);
-  add(new THREE.CapsuleGeometry(0.05, 0.56, 4, 8), mat, -0.27, 1.12, 0).rotation.z = 0.08;
-  add(new THREE.CapsuleGeometry(0.05, 0.56, 4, 8), mat, 0.27, 1.12, 0).rotation.z = -0.08;
-  add(new THREE.CylinderGeometry(0.05, 0.06, 0.1, 10), mat, 0, 1.47, 0);
-  const head = add(new THREE.SphereGeometry(0.115, 20, 16), mat, 0, 1.62, 0, 0.92, 1.08, 1);
-  add(new THREE.ConeGeometry(0.03, 0.07, 8), dark, 0, 1.61, 0.115).rotation.x = Math.PI / 2; // nose shows facing
-  head.name = 'head';
-  // floor ring + facing arrow (director layer)
+  let body = null, rig = null;
+  if (model.kind === 'file') {
+    const m = getLoaded(model.modelId);
+    if (m) {
+      body = instantiate(model.modelId, { height: model.height || bodyType(model.body).height, yaw: model.yaw || 0 });
+      rig = findRig(body);
+    } else loadModel(model.modelId).then((r) => r && !r.error && onAsset?.());
+  }
+  if (!body) { body = buildMannequin(model.kind === 'mannequin' ? model.body : 'man', color); rig = findRig(body); }
+  g.add(body);
+  g.userData.body = body; g.userData.rig = rig;
+  setPose(g, pose);
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.32, 0.37, 40), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
   ring.rotation.x = -Math.PI / 2; ring.position.y = 0.01; ring.layers.set(LABEL_LAYER); g.add(ring);
   const arrow = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.2, 3), new THREE.MeshBasicMaterial({ color }));
   arrow.rotation.x = Math.PI / 2; arrow.position.set(0, 0.02, 0.48); arrow.layers.set(LABEL_LAYER); g.add(arrow);
-  if (name) { const l = textSprite(name, color); l.position.y = 2.02; g.add(l); }
+  if (info?.name) { const l = textSprite(info.name, color); l.position.y = (body.userData.height || 1.75) + 0.27; g.add(l); }
   return g;
+}
+
+export function setPose(g, pose = 'stand') {
+  const { body, rig } = g.userData;
+  g.userData.pose = pose;
+  if (String(pose).startsWith('clip:') && body.userData.animations?.length) {
+    const [, name, t] = pose.split(':');
+    const clip = body.userData.animations.find((a) => a.name === name) || body.userData.animations[0];
+    const mixer = g.userData.mixer || (g.userData.mixer = new THREE.AnimationMixer(body.userData.inner || body));
+    mixer.stopAllAction();
+    mixer.clipAction(clip).play();
+    mixer.setTime(Number(t || 0));
+    return;
+  }
+  if (rig) applyPose(g, body, rig, pose);
 }
 
 export function makeProp(type, palette = ['#888', '#666', '#aaa']) {
@@ -87,6 +117,13 @@ export function makeProp(type, palette = ['#888', '#666', '#aaa']) {
   return g;
 }
 
+function placeholderProp() {
+  const g = new THREE.Group();
+  const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: '#667', wireframe: true }));
+  m.position.y = 0.5; g.add(m);
+  return g;
+}
+
 function timeOfDay(time = '') {
   const t = time.toUpperCase();
   if (/NIGHT|EVENING|MIDNIGHT/.test(t)) return 'night';
@@ -114,8 +151,10 @@ export class World {
   }
 
   // set + lighting depend on look + interior/exterior + time
-  setEnvironment({ look, intExt = 'INT', time = 'DAY' }) {
-    const sig = `${look.id}|${intExt}|${time}`;
+  setEnvironment({ look, intExt = 'INT', time = 'DAY', set = null }) {
+    const setReady = set?.modelId ? !!getLoaded(set.modelId) : false;
+    if (set?.modelId && !setReady) loadModel(set.modelId).then((r) => r && !r.error && this.onAsset?.());
+    const sig = `${look.id}|${intExt}|${time}|${set?.modelId || ''}|${set?.size || ''}|${setReady}`;
     if (sig === this.sig) return;
     this.sig = sig;
     const tod = timeOfDay(time);
@@ -145,6 +184,9 @@ export class World {
       ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; this.setGroup.add(ground);
       const grid = new THREE.GridHelper(60, 60, new THREE.Color(look.ground).multiplyScalar(1.6), new THREE.Color(look.ground).multiplyScalar(1.25));
       grid.position.y = 0.005; grid.material.transparent = true; grid.material.opacity = 0.35; this.setGroup.add(grid);
+    } else if (setReady) {
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), groundMat);
+      floor.rotation.x = -Math.PI / 2; floor.position.y = -0.01; floor.receiveShadow = true; this.setGroup.add(floor);
     } else {
       const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), groundMat);
       floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; this.setGroup.add(floor);
@@ -153,6 +195,10 @@ export class World {
       wall(14, 0, -7, 0); wall(14, -7, 0, Math.PI / 2); wall(14, 7, 0, -Math.PI / 2); wall(14, 0, 7, Math.PI);
       const grid = new THREE.GridHelper(14, 14, '#000000', '#000000');
       grid.position.y = 0.004; grid.material.transparent = true; grid.material.opacity = 0.12; this.setGroup.add(grid);
+    }
+    if (setReady) {
+      const m = instantiate(set.modelId, { size: set.size || 14 });
+      if (m) { m.rotation.y = ((set.yaw || 0) * Math.PI) / 180; this.setGroup.add(m); }
     }
     this.palette = look.palette;
   }
@@ -163,28 +209,33 @@ export class World {
     for (const [id, obj] of this.chars) if (!wanted.has(id)) { this.dynGroup.remove(obj); this.chars.delete(id); }
     for (const [id, pos] of Object.entries(chars)) {
       const info = characters.find((c) => c.id === id);
-      const sig = `${info?.name}|${info?.color}`;
+      const model = characterModel(info);
+      const ready = model.kind !== 'file' || !!getLoaded(model.modelId);
+      const sig = `${info?.name}|${info?.color}|${JSON.stringify(model)}|${ready}`;
       let obj = this.chars.get(id);
       if (!obj || obj.userData.sig !== sig) {
         if (obj) this.dynGroup.remove(obj);
-        obj = makeMannequin(info?.color || '#ccc', info?.name || '?');
-        obj.userData = { kind: 'character', id, sig };
+        obj = makeCharacter(info, pos.pose || 'stand', () => this.onAsset?.());
+        Object.assign(obj.userData, { kind: 'character', id, sig });
         this.chars.set(id, obj); this.dynGroup.add(obj);
       }
       obj.position.set(pos.x, 0, pos.z); obj.rotation.y = pos.rot || 0;
+      if (obj.userData.pose !== (pos.pose || 'stand') || obj.userData.posedRot !== obj.rotation.y) { setPose(obj, pos.pose || 'stand'); obj.userData.posedRot = obj.rotation.y; }
     }
     const props = layout?.props || [];
     const pw = new Set(props.map((p) => p.id));
     for (const [id, obj] of this.props) if (!pw.has(id)) { this.dynGroup.remove(obj); this.props.delete(id); }
     for (const p of props) {
       let obj = this.props.get(p.id);
-      if (!obj || obj.userData.type !== p.type) {
+      const psig = `${p.type}|${p.modelId || ''}|${p.size || ''}|${p.type === 'model' ? !!getLoaded(p.modelId) : ''}`;
+      if (!obj || obj.userData.psig !== psig) {
         if (obj) this.dynGroup.remove(obj);
-        obj = makeProp(p.type, this.palette);
-        obj.userData = { kind: 'prop', id: p.id, type: p.type };
+        obj = p.type === 'model' ? (instantiate(p.modelId, { size: p.size || 1.5 }) || placeholderProp()) : makeProp(p.type, this.palette);
+        if (p.type === 'model' && !getLoaded(p.modelId)) loadModel(p.modelId).then((r) => r && !r.error && this.onAsset?.());
+        obj.userData = { ...obj.userData, kind: 'prop', id: p.id, type: p.type, psig };
         this.props.set(p.id, obj); this.dynGroup.add(obj);
       }
-      obj.position.set(p.x, 0, p.z); obj.rotation.y = p.rot || 0; obj.scale.setScalar(p.scale || 1);
+      obj.position.set(p.x, 0, p.z); obj.rotation.y = p.rot || 0; if (p.type !== 'model') obj.scale.setScalar(p.scale || 1);
     }
   }
 }

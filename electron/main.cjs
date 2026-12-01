@@ -1,5 +1,5 @@
 // AI Film Studio: Electron main process
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -297,3 +297,84 @@ ipcMain.handle('export:folder', async (_e, files, suggestedName) => {
 });
 ipcMain.handle('clipboard:write', (_e, t) => { clipboard.writeText(String(t || '')); return true; });
 ipcMain.handle('shell:openExternal', (_e, url) => { if (/^https?:\/\//.test(url)) shell.openExternal(url); return true; });
+
+// ---------- 3D model library (character rigs, set pieces): userData/models/<id>.<ext> + index.json
+const modelsDir = () => path.join(userDir(), 'models');
+const modelIndexFile = () => path.join(modelsDir(), 'index.json');
+const readModelIndex = () => readJSON(modelIndexFile(), []);
+const writeModelIndex = (list) => writeJSON(modelIndexFile(), list);
+function addModel(buf, meta) {
+  fs.mkdirSync(modelsDir(), { recursive: true });
+  const id = 'm_' + Math.random().toString(36).slice(2, 10);
+  const ext = (meta.ext || 'glb').toLowerCase();
+  fs.writeFileSync(path.join(modelsDir(), `${id}.${ext}`), buf);
+  const entry = { id, ext, name: meta.name || id, kind: meta.kind || 'character', source: meta.source || 'upload', createdAt: new Date().toISOString(), size: buf.length, ...(meta.extra || {}) };
+  writeModelIndex([...readModelIndex(), entry]);
+  return entry;
+}
+ipcMain.handle('models:list', () => readModelIndex());
+ipcMain.handle('models:read', (_e, id) => {
+  const m = readModelIndex().find((x) => x.id === id);
+  if (!m) return null;
+  try { return new Uint8Array(fs.readFileSync(path.join(modelsDir(), `${id}.${m.ext}`))); } catch (_) { return null; }
+});
+ipcMain.handle('models:import', async (_e, kind) => {
+  const r = await dialog.showOpenDialog(win, { title: kind === 'set' ? 'Import a 3D set piece' : 'Import a character model', properties: ['openFile', 'multiSelections'],
+    filters: [{ name: '3D models', extensions: ['glb', 'gltf', 'fbx'] }] });
+  if (r.canceled) return [];
+  return r.filePaths.map((p) => addModel(fs.readFileSync(p), { name: path.basename(p).replace(/\.[^.]+$/, ''), ext: path.extname(p).slice(1), kind, source: 'upload' }));
+});
+ipcMain.handle('models:save', (_e, { data, ...meta }) => addModel(Buffer.from(data), meta));
+ipcMain.handle('models:update', (_e, id, patch) => { const l = readModelIndex().map((m) => (m.id === id ? { ...m, ...patch, id } : m)); writeModelIndex(l); return l.find((m) => m.id === id); });
+ipcMain.handle('models:delete', (_e, id) => {
+  const l = readModelIndex(); const m = l.find((x) => x.id === id);
+  if (m) { try { fs.unlinkSync(path.join(modelsDir(), `${id}.${m.ext}`)); } catch (_) {} writeModelIndex(l.filter((x) => x.id !== id)); }
+  return true;
+});
+ipcMain.handle('models:openFolder', () => { fs.mkdirSync(modelsDir(), { recursive: true }); shell.openPath(modelsDir()); return true; });
+
+// ---------- Tripo AI connector. The key is stored encrypted with the OS keychain when available.
+const tripoKeyFile = () => path.join(userDir(), 'tripo.key');
+function getTripoKey() {
+  try {
+    const raw = fs.readFileSync(tripoKeyFile());
+    if (raw.slice(0, 4).toString() === 'enc:') return safeStorage.decryptString(raw.slice(4));
+    return raw.toString('utf8').replace(/^plain:/, '');
+  } catch (_) { return null; }
+}
+ipcMain.handle('tripo:setKey', (_e, key) => {
+  if (!key) { try { fs.unlinkSync(tripoKeyFile()); } catch (_) {} return true; }
+  fs.mkdirSync(userDir(), { recursive: true });
+  if (safeStorage.isEncryptionAvailable()) fs.writeFileSync(tripoKeyFile(), Buffer.concat([Buffer.from('enc:'), safeStorage.encryptString(key.trim())]));
+  else fs.writeFileSync(tripoKeyFile(), 'plain:' + key.trim());
+  return true;
+});
+ipcMain.handle('tripo:hasKey', () => !!getTripoKey());
+async function tripoFetch(base, pathPart, opts = {}) {
+  const key = getTripoKey();
+  if (!key) throw new Error('No Tripo API key. Add it in Settings, 3D models.');
+  const res = await fetch(base.replace(/\/$/, '') + pathPart, { ...opts, headers: { Authorization: `Bearer ${key}`, ...(opts.headers || {}) } });
+  const text = await res.text();
+  let json; try { json = JSON.parse(text); } catch (_) { json = null; }
+  if (!res.ok || (json && json.code !== undefined && json.code !== 0)) {
+    throw new Error(`Tripo ${res.status}: ${(json && (json.message || json.suggestion)) || text.slice(0, 300)}`);
+  }
+  return json;
+}
+ipcMain.handle('tripo:upload', async (_e, { base, uploadPath, field, dataUrl, name }) => {
+  const [head, b64] = dataUrl.split(',');
+  const mime = (head.match(/data:([^;]+)/) || [])[1] || 'image/jpeg';
+  const fd = new FormData();
+  fd.append(field || 'file', new Blob([Buffer.from(b64, 'base64')], { type: mime }), name || (mime.includes('png') ? 'ref.png' : 'ref.jpg'));
+  return await tripoFetch(base, uploadPath || '/upload', { method: 'POST', body: fd });
+});
+ipcMain.handle('tripo:createTask', async (_e, { base, taskPath, body }) => tripoFetch(base, taskPath || '/task', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }));
+ipcMain.handle('tripo:getTask', async (_e, { base, taskPath, id }) => tripoFetch(base, `${taskPath || '/task'}/${id}`));
+ipcMain.handle('tripo:balance', async (_e, { base }) => tripoFetch(base, '/user/balance'));
+ipcMain.handle('tripo:download', async (_e, { url, meta }) => {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`Download failed: ${res.status}`);
+  const buf = Buffer.from(await res.arrayBuffer());
+  const ext = (url.split('?')[0].split('.').pop() || 'glb').toLowerCase();
+  return addModel(buf, { ...meta, ext: ['glb', 'gltf', 'fbx'].includes(ext) ? ext : 'glb', source: 'tripo' });
+});

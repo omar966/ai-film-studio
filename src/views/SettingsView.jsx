@@ -4,6 +4,79 @@ import { api } from '../api.js';
 import { Btn, Modal, Segmented, Icon } from '../components/ui.jsx';
 import { runAI } from '../ai/run.js';
 import { aiPlatformProfile } from '../ai/tasks.js';
+import { DEFAULT_TRIPO, tripoConfig } from '../ai/tripo.js';
+import { forget } from '../three/models.js';
+
+function Models3D() {
+  const settings = useStore((s) => s.settings);
+  const saveSettings = useStore((s) => s.saveSettings);
+  const library = useStore((s) => s.library);
+  const loadLibrary = useStore((s) => s.loadLibrary);
+  const toast = useStore((s) => s.toast);
+  const [hasKey, setHasKey] = useState(false);
+  const [key, setKey] = useState('');
+  const [credits, setCredits] = useState(null);
+  const [adv, setAdv] = useState(false);
+  const [cfg, setCfg] = useState(() => JSON.stringify(tripoConfig(), null, 2));
+  useEffect(() => { loadLibrary(); api.tripo?.hasKey().then(setHasKey); }, []);
+  const saveKey = async () => { await api.tripo.setKey(key); setKey(''); setHasKey(true); toast('Tripo key saved (encrypted on this computer)', 'good'); };
+  const check = async () => {
+    try { const r = await api.tripo.balance({ base: tripoConfig().base }); setCredits(r?.data ? `${r.data.balance ?? '?'} credits${r.data.frozen ? ` (${r.data.frozen} reserved)` : ''}` : JSON.stringify(r).slice(0, 120)); }
+    catch (e) { setCredits(`Error: ${e.message}`); }
+  };
+  const saveCfg = () => { try { saveSettings({ tripo: JSON.parse(cfg) }); toast('Connector settings saved', 'good'); } catch (e) { toast(`JSON error: ${e.message}`, 'error'); } };
+  return (
+    <div className="col" style={{ gap: 12 }}>
+      <div className="card">
+        <h3>Tripo AI connector</h3>
+        {!api.tripo ? <p className="small muted">Available in the desktop app.</p> : (
+          <>
+            <p className="small muted" style={{ marginTop: 0 }}>Generates rigged 3D characters from your reference images or descriptions, plus 3D sets and props. Uses your own Tripo account and credits. Get an API key at <a href="#" onClick={(e) => { e.preventDefault(); api.openExternal('https://platform.tripo3d.ai/'); }}>platform.tripo3d.ai</a>.</p>
+            <div className="row">
+              {hasKey ? <span className="tag good">API key saved</span> : <span className="tag">No key</span>}
+              <input className="inp" type="password" style={{ maxWidth: 340 }} placeholder={hasKey ? 'Paste a new key to replace it' : 'tsk_...'} value={key} onChange={(e) => setKey(e.target.value)} />
+              <Btn kind="primary" disabled={!key.trim()} onClick={saveKey}>Save key</Btn>
+              {hasKey && <Btn onClick={check}>Check credits</Btn>}
+              {hasKey && <Btn kind="ghost danger" onClick={async () => { await api.tripo.setKey(''); setHasKey(false); }}>Remove</Btn>}
+              {credits && <span className="small">{credits}</span>}
+            </div>
+            <div style={{ marginTop: 10 }}>
+              <Btn sm kind="ghost" onClick={() => setAdv(!adv)}>{adv ? 'Hide' : 'Show'} connector settings</Btn>
+              {adv && (
+                <div className="col" style={{ marginTop: 8 }}>
+                  <p className="small dim" style={{ margin: 0 }}>Endpoint paths and task bodies sent to Tripo. Placeholders: {'{token} {imageType} {prompt} {taskId}'}. Only change these if Tripo changes its API.</p>
+                  <textarea className="inp json" style={{ minHeight: 300 }} value={cfg} onChange={(e) => setCfg(e.target.value)} spellCheck={false} />
+                  <div className="row"><Btn onClick={() => { setCfg(JSON.stringify(DEFAULT_TRIPO, null, 2)); saveSettings({ tripo: null }); }}>Reset to defaults</Btn><Btn kind="primary" onClick={saveCfg}>Save</Btn></div>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+      <div className="card">
+        <div className="row" style={{ marginBottom: 8 }}>
+          <h3 className="grow" style={{ margin: 0 }}>Model library ({library.length})</h3>
+          <Btn sm icon="open" onClick={async () => { await api.importModels('character'); loadLibrary(); }}>Import character</Btn>
+          <Btn sm icon="open" onClick={async () => { await api.importModels('set'); loadLibrary(); }}>Import set / prop</Btn>
+          {api.isDesktop && <Btn sm kind="ghost" icon="folder" onClick={() => api.openModelsFolder()}>Open folder</Btn>}
+        </div>
+        {!library.length && <p className="small dim">Uploaded and Tripo-generated models appear here and can be used in any project on this computer.</p>}
+        {library.map((m) => (
+          <div key={m.id} className="row" style={{ padding: '6px 0', borderTop: '1px solid var(--line)' }}>
+            <input className="inp" style={{ maxWidth: 260 }} value={m.name} onChange={async (e) => { await api.updateModel(m.id, { name: e.target.value }); loadLibrary(); }} />
+            <select className="inp" style={{ width: 130 }} value={m.kind} onChange={async (e) => { await api.updateModel(m.id, { kind: e.target.value }); loadLibrary(); }}>
+              <option value="character">Character</option><option value="set">Set / prop</option>
+            </select>
+            <span className="tag">{m.source === 'tripo' ? 'Tripo' : 'Upload'}</span>
+            <span className="small dim">{m.ext?.toUpperCase()} · {((m.size || 0) / 1048576).toFixed(1)} MB{m.rigged === false ? ' · no rig' : ''}</span>
+            <div className="grow" />
+            <Btn sm kind="ghost danger" icon="trash" onClick={async () => { if (window.confirm(`Delete ${m.name} from the library?`)) { await api.deleteModel(m.id); forget(m.id); loadLibrary(); } }} />
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function ProviderCard({ p, status, isDefault }) {
   const saveSettings = useStore((s) => s.saveSettings);
@@ -185,7 +258,7 @@ export default function SettingsView() {
       <h1>Settings</h1>
       <p className="sub">AI engines do the thinking: script breakdown, shot planning and prompt writing. Video platforms decide the prompt format.</p>
       <div className="row" style={{ marginBottom: 16 }}>
-        <Segmented value={tab} onChange={setTab} options={[{ id: 'engines', label: 'AI engines' }, { id: 'platforms', label: 'Video platforms' }]} />
+        <Segmented value={tab} onChange={setTab} options={[{ id: 'engines', label: 'AI engines' }, { id: 'platforms', label: 'Video platforms' }, { id: 'models', label: '3D models' }]} />
         <div className="grow" />
         {tab === 'engines' && <><Btn icon="plus" onClick={() => setAdding(true)}>Custom command</Btn><Btn icon="refresh" onClick={rescan} disabled={scanning}>{scanning ? 'Scanning...' : 'Re-scan'}</Btn></>}
       </div>
@@ -197,7 +270,7 @@ export default function SettingsView() {
           </div>
           {sorted.map((p) => <ProviderCard key={p.id} p={p} status={status[p.id]} isDefault={settings.defaultProvider === p.id} />)}
         </div>
-      ) : <Platforms />}
+      ) : tab === 'platforms' ? <Platforms /> : <Models3D />}
       {adding && <AddEngine onClose={() => setAdding(false)} />}
     </div>
   );

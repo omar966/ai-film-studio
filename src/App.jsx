@@ -63,6 +63,7 @@ export default function App() {
       const settings = await api.getSettings();
       useStore.setState({ settings: { providers: {}, defaultProvider: 'claude', ...settings } });
       await s.loadPlatforms();
+      s.loadLibrary();
       const auto = await api.loadAutosave();
       if (auto) { try { s.loadProject(JSON.parse(auto)); } catch (_) {} }
       setReady(true);

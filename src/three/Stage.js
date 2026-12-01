@@ -39,6 +39,7 @@ export class Stage {
 
     this.world = new World();
     this.scene = this.world.scene;
+    this.world.onAsset = () => { if (this.data) { this.world.sig = ''; this.world.setEnvironment({ look: this.data.look, intExt: this.data.scene.intExt, time: this.data.scene.time, set: this.data.set }); this.world.setLayout(this.data.layout, this.data.characters); if (this.selection) this._reattach(); } };
     this.dirCam = new THREE.PerspectiveCamera(45, 1, 0.05, 800);
     this.dirCam.position.set(7, 6, 9);
     this.dirCam.layers.enable(LABEL_LAYER);
@@ -112,10 +113,10 @@ export class Stage {
   }
 
   // ----- data
-  setData({ scene, layout, characters, look, aspect, shot, otherShots = [] }) {
+  setData({ scene, layout, characters, look, aspect, shot, otherShots = [], set = null }) {
     const first = !this.data || this.data.shot.id !== shot.id;
-    this.data = { scene, layout: structuredClone(layout || { characters: {}, props: [] }), characters, look, aspect, shot, cam: structuredClone(shot.camera) };
-    this.world.setEnvironment({ look, intExt: scene.intExt, time: scene.time });
+    this.data = { scene, layout: structuredClone(layout || { characters: {}, props: [] }), characters, look, aspect, shot, set, cam: structuredClone(shot.camera) };
+    this.world.setEnvironment({ look, intExt: scene.intExt, time: scene.time, set });
     this.world.setLayout(this.data.layout, characters);
     this.canvas.style.filter = look.mono ? 'grayscale(1) contrast(1.15)' : '';
     this._buildOthers(otherShots);
@@ -287,7 +288,7 @@ export class Stage {
       this._updateGizmos();
     } else if (s.kind === 'character') {
       obj.position.y = 0;
-      this.data.layout.characters[s.id] = { x: +obj.position.x.toFixed(3), z: +obj.position.z.toFixed(3), rot: +obj.rotation.y.toFixed(4) };
+      this.data.layout.characters[s.id] = { ...this.data.layout.characters[s.id], x: +obj.position.x.toFixed(3), z: +obj.position.z.toFixed(3), rot: +obj.rotation.y.toFixed(4) };
     } else if (s.kind === 'prop') {
       obj.position.y = 0;
       const p = this.data.layout.props.find((p) => p.id === s.id);

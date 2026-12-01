@@ -2,6 +2,8 @@
 import { runAI } from './run.js';
 import { useStore, update, getProject } from '../store.js';
 import { LOOKS, CAMERA_STYLES, COVERAGE, PACING, LENS_FEEL, TEXTURES, ASPECTS, GENRES, SHOT_SIZES, ANGLES, MOVEMENTS, lookById } from '../film/vocab.js';
+import { POSES } from '../three/rig.js';
+import { reframe } from '../film/shotOps.js';
 import { mergeBible, heuristicBible, heuristicShots, normalizeShot, setSceneShots, sceneCharacterIds, ensureLayout, recomputeRefSlots } from '../film/breakdown.js';
 
 const scriptBlock = (project, maxChars = 120000) => {
@@ -225,4 +227,65 @@ export async function runSequential(tasks, onError) {
   for (const t of tasks) {
     try { await t(); } catch (e) { onError?.(e); if (/not installed|No AI engine|Cancelled/.test(e.message)) break; }
   }
+}
+
+// 6) AI blocking: place characters (with poses) and props for a scene
+export async function aiBlocking(sceneId, library = []) {
+  const p = getProject();
+  const scene = p.scenes.find((s) => s.id === sceneId);
+  const ids = sceneCharacterIds(p, scene);
+  const chars = p.bible.characters.filter((c) => ids.includes(c.id));
+  const loc = p.bible.locations.find((l) => l.id === scene.locationId);
+  const sets = library.filter((m) => m.kind === 'set');
+  const prompt = `You are a film director blocking a scene on a 3D set for previsualisation.
+
+Coordinates are metres seen from above: x goes to the right, z comes toward the audience/main camera. ${scene.intExt.startsWith('EXT') ? 'This is an exterior; keep the action within about 10 m of the origin.' : 'This is an interior room 14 m x 14 m centred on the origin (walls at x = -7, x = 7 and z = -7); keep the action inside it.'}
+Facing: "facing" is the direction a person or prop faces in degrees, 0 = toward +z (the audience), 90 = toward +x, -90 = toward -x, 180 = toward -z. Instead of a number you may give the NAME of the character they look at.
+
+Characters in this scene:
+${chars.map((c) => `- ${c.name}${c.description ? `: ${c.description}` : ''}`).join('\n') || '- none'}
+Location: ${scene.heading}${loc?.description ? ` - ${loc.description}` : ''}
+Poses available: ${POSES.map((x) => x.id).join(', ')}
+Prop types available: table, chair, sofa, bed, door, window, wall, box, car, tree, lamp, pillar${sets.length ? `, and these 3D models (use type "model" with "model": name): ${sets.map((m) => `"${m.name}"`).join(', ')}` : ''}
+
+Block the scene at its key moment: place every character with a pose that fits the action, and add the props and set dressing the action needs (furniture people sit at, doors they enter through, cars they lean on). Keep people at least 0.6 m apart unless touching.
+
+Return ONLY JSON:
+{"characters": [{"name": "NAME", "x": 0, "z": 0, "facing": 0, "pose": "stand"}], "props": [{"type": "table", "x": 0, "z": 0, "facing": 0, "model": null}], "notes": "one sentence about the staging"}
+
+SCENE ${scene.number}: ${scene.heading}
+${scene.text}`;
+  const r = await runAI(prompt, { title: `Blocking: scene ${scene.number}`, json: true });
+  update((d) => {
+    const sc = d.scenes.find((s) => s.id === sceneId);
+    ensureLayout(d, sc);
+    const L = d.layouts[sceneId];
+    const placed = {};
+    for (const c of r.characters || []) {
+      const ch = d.bible.characters.find((x) => x.name.toUpperCase() === String(c.name || '').toUpperCase());
+      if (!ch) continue;
+      placed[ch.id] = { x: +Number(c.x || 0).toFixed(2), z: +Number(c.z || 0).toFixed(2), face: c.facing, pose: POSES.some((x) => x.id === c.pose) ? c.pose : 'stand' };
+    }
+    for (const [id, c] of Object.entries(placed)) {
+      let rot = 0;
+      if (typeof c.face === 'number' || /^-?\d/.test(String(c.face))) rot = (Number(c.face) * Math.PI) / 180;
+      else {
+        const tgt = Object.entries(placed).find(([oid]) => d.bible.characters.find((x) => x.id === oid)?.name.toUpperCase() === String(c.face).toUpperCase());
+        if (tgt) rot = Math.atan2(tgt[1].x - c.x, tgt[1].z - c.z);
+      }
+      L.characters[id] = { x: c.x, z: c.z, rot: +rot.toFixed(4), pose: c.pose };
+    }
+    if (Array.isArray(r.props)) {
+      const types = ['table', 'chair', 'sofa', 'bed', 'door', 'window', 'wall', 'box', 'car', 'tree', 'lamp', 'pillar'];
+      L.props = (L.props || []).filter((x) => x.type === 'model' && !x.ai);
+      for (const pr of r.props) {
+        const rot = +((Number(pr.facing) || 0) * Math.PI / 180).toFixed(4);
+        const base = { id: Math.random().toString(36).slice(2, 9), x: +Number(pr.x || 0).toFixed(2), z: +Number(pr.z || 0).toFixed(2), rot, scale: 1, ai: true };
+        if (pr.type === 'model') { const m = sets.find((x) => x.name === pr.model); if (m) L.props.push({ ...base, type: 'model', modelId: m.id, size: 1.5 }); }
+        else if (types.includes(pr.type)) L.props.push({ ...base, type: pr.type });
+      }
+    }
+    for (const s of d.shots.filter((x) => x.sceneId === sceneId)) reframe(d, s);
+  });
+  return r.notes || '';
 }

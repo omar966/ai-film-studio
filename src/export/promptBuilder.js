@@ -94,7 +94,7 @@ function compositionPhrase(project, shot) {
   const parts = info.filter((i) => i.visible && shot.subjects.includes(i.id)).map((i, idx) => {
     const where = i.x < -0.33 ? 'frame left' : i.x > 0.33 ? 'frame right' : 'center frame';
     const depth = info.filter((x) => x.visible).length > 1 ? (idx === 0 ? ', foreground' : ', background') : '';
-    return `${titleCase(i.name)} ${where}${depth}, ${i.facing}`;
+    return `${titleCase(i.name)} ${where}${depth}, ${i.pose ? i.pose + ', ' : ''}${i.facing}`;
   });
   return parts.length ? `Composition: ${parts.join('; ')}.` : '';
 }

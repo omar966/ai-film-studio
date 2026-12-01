@@ -82,6 +82,14 @@ Each platform is a JSON profile that holds its limits (durations, max reference 
 
 ---
 
+## 3D characters, sets and blocking
+
+- **Mannequins:** every character gets a poseable mannequin. Pick a body type in the Story bible (man, woman, tall, heavy, athletic, elderly, teen, child). The app guesses one from the character description.
+- **Poses:** in the 3D editor, click a character to choose a pose: stand, walk, run, sit, sit on the floor, kneel, crouch, lie down, arms crossed, point, hands up, on the phone, hands on hips, reach, head down. Poses go into the prompts ("Elias center frame, seated, in profile").
+- **Your own rigs:** upload GLB, glTF (embedded) or FBX humanoids, such as Mixamo, Character Creator, VRoid, Unreal or Blender exports. The skeleton is detected automatically and the same poses work on it. Set the height, and flip the model if it faces backwards.
+- **Tripo AI:** add your Tripo API key in **Settings → 3D models** (stored encrypted on your computer). Then, from a character's **3D body → Generate with Tripo AI**, build a textured, auto-rigged character from its reference image or description. Locations can generate a whole **3D set**, and the editor's **Add prop → Generate with Tripo AI** makes any prop. Generated models go into your local model library. If Tripo changes its API, adjust the connector settings there without updating the app.
+- **AI blocking:** in the 3D editor, **AI blocking** has your AI engine read the scene and place every character (with poses) and the props, then re-frames the scene's shots. Undo with Ctrl+Z.
+
 ## Shortcuts
 `Ctrl+S` save · `Ctrl+Z` / `Ctrl+Y` undo / redo · in the 3D editor: `Space` play, `G` move, `R` rotate, `C` swap views, `Alt+←/→` previous / next shot, `Del` delete prop, `Esc` close.
 

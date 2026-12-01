@@ -4,6 +4,24 @@ contextBridge.exposeInMainWorld('api', {
   isDesktop: true,
   pathForFile: (f) => { try { return webUtils.getPathForFile(f); } catch (_) { return null; } },
   platform: process.platform,
+  // 3D model library
+  listModels: () => ipcRenderer.invoke('models:list'),
+  readModel: (id) => ipcRenderer.invoke('models:read', id),
+  importModels: (kind) => ipcRenderer.invoke('models:import', kind),
+  saveModel: (m) => ipcRenderer.invoke('models:save', m),
+  updateModel: (id, patch) => ipcRenderer.invoke('models:update', id, patch),
+  deleteModel: (id) => ipcRenderer.invoke('models:delete', id),
+  openModelsFolder: () => ipcRenderer.invoke('models:openFolder'),
+  // Tripo
+  tripo: {
+    setKey: (k) => ipcRenderer.invoke('tripo:setKey', k),
+    hasKey: () => ipcRenderer.invoke('tripo:hasKey'),
+    upload: (a) => ipcRenderer.invoke('tripo:upload', a),
+    createTask: (a) => ipcRenderer.invoke('tripo:createTask', a),
+    getTask: (a) => ipcRenderer.invoke('tripo:getTask', a),
+    balance: (a) => ipcRenderer.invoke('tripo:balance', a),
+    download: (a) => ipcRenderer.invoke('tripo:download', a),
+  },
   // updates
   getUpdate: () => ipcRenderer.invoke('update:get'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),

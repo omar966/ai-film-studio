@@ -3,6 +3,8 @@ import * as THREE from 'three';
 import { useEffect, useState } from 'react';
 import { World, applyKey } from './world.js';
 import { lookById, aspectValue } from '../film/vocab.js';
+import { preload, modelIdsFor } from './models.js';
+import { poseById } from './rig.js';
 
 let renderer = null, world = null, cam = null, gray = null;
 function init() {
@@ -17,11 +19,11 @@ function init() {
   gray = document.createElement('canvas');
 }
 
-export function renderFrame({ scene, layout, characters, look, aspect, key, width = 384 }) {
+export function renderFrame({ scene, layout, characters, look, aspect, key, width = 384, set = null }) {
   init();
   const h = Math.max(40, Math.round(width / aspect));
   renderer.setSize(width, h, false);
-  world.setEnvironment({ look, intExt: scene?.intExt || 'INT', time: scene?.time || 'DAY' });
+  world.setEnvironment({ look, intExt: scene?.intExt || 'INT', time: scene?.time || 'DAY', set });
   world.setLayout(layout || { characters: {}, props: [] }, characters || []);
   applyKey(cam, key, aspect);
   cam.layers.set(0);
@@ -61,12 +63,12 @@ function pump() {
   setTimeout(step, 0);
 }
 export function requestFrame(args) {
-  const key = JSON.stringify([args.scene?.intExt, args.scene?.time, args.layout, args.characters?.map((c) => [c.id, c.name, c.color]), args.look.id, args.aspect, args.key, args.width]);
+  const key = JSON.stringify([args.scene?.intExt, args.scene?.time, args.layout, args.characters?.map((c) => [c.id, c.name, c.color, c.model, c.description?.length]), args.look.id, args.aspect, args.key, args.width, args.set]);
   if (cache.has(key)) return Promise.resolve(cache.get(key));
-  return new Promise((resolve) => {
+  return preload(modelIdsFor(args)).then(() => new Promise((resolve) => {
     if (!pending.has(key)) { pending.set(key, []); queue.push({ key, args }); pump(); }
     pending.get(key).push(resolve);
-  });
+  }));
 }
 
 export function shotFrameArgs(project, shot, which = 'start', width = 384, override) {
@@ -76,12 +78,13 @@ export function shotFrameArgs(project, shot, which = 'start', width = 384, overr
     scene, layout: project.layouts[shot.sceneId], characters: project.bible.characters,
     look: lookById(project.direction.look), aspect: aspectValue(project.direction.aspect),
     key: camState[which] || camState.start, width,
+    set: project.bible.locations.find((l) => l.id === scene?.locationId)?.setModel || null,
   };
 }
 
 export function useFrame(args) {
   const [url, setUrl] = useState(null);
-  const sig = args ? JSON.stringify([args.layout, args.key, args.look?.id, args.aspect, args.scene?.id, args.scene?.time, args.characters?.length, args.width]) : '';
+  const sig = args ? JSON.stringify([args.layout, args.key, args.look?.id, args.aspect, args.scene?.id, args.scene?.time, args.characters?.map((c) => [c.id, c.color, c.model, c.description?.length]), args.width, args.set]) : '';
   useEffect(() => {
     if (!args) return;
     let alive = true;
@@ -101,7 +104,8 @@ export function analyzeFrame(project, shot, which = 'start') {
   for (const [id, p] of Object.entries(layout.characters || {})) {
     const ch = project.bible.characters.find((x) => x.id === id);
     if (!ch) continue;
-    const head = new THREE.Vector3(p.x, 1.6, p.z).project(c);
+    const hy = p.pose === 'lie' ? 0.2 : ['sit', 'kneel', 'crouch'].includes(p.pose) ? 1.1 : p.pose === 'sit-floor' ? 0.8 : 1.6;
+    const head = new THREE.Vector3(p.x, hy, p.z).project(c);
     const feet = new THREE.Vector3(p.x, 0.05, p.z).project(c);
     const mid = new THREE.Vector3(p.x, 1.1, p.z).project(c);
     const inFront = head.z < 1 && head.z > -1;
@@ -112,7 +116,8 @@ export function analyzeFrame(project, shot, which = 'start') {
     let rel = ((toCam - (p.rot || 0)) * 180) / Math.PI;
     rel = ((rel % 360) + 540) % 360 - 180;
     const facing = Math.abs(rel) < 35 ? 'facing camera' : Math.abs(rel) > 145 ? 'back to camera' : 'in profile';
-    out.push({ id, name: ch.name, x: head.x, y: head.y, visible, dist, facing, height: Math.abs(head.y - feet.y) });
+    const pz = p.pose && p.pose !== 'stand' && !String(p.pose).startsWith('clip:') ? poseById(p.pose).phrase : '';
+    out.push({ id, name: ch.name, x: head.x, y: head.y, visible, dist, facing, pose: pz, height: Math.abs(head.y - feet.y) });
   }
   return out.sort((a, b) => a.dist - b.dist);
 }

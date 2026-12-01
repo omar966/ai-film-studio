@@ -3,6 +3,7 @@ import { produce } from 'immer';
 import { api } from './api.js';
 import { uid } from './script/parse.js';
 import { mergeProviders } from './ai/providers.js';
+import { refreshLibrary } from './three/models.js';
 
 export const defaultDirection = () => ({
   answered: false,
@@ -51,6 +52,8 @@ export const useStore = create((set, get) => ({
   platforms: [],
   jobs: [],
   toasts: [],
+  library: [],
+  loadLibrary: async () => { const library = await refreshLibrary(); set({ library: [...library] }); return library; },
 
   setView: (view) => set({ view }),
   select: (selectedShotId) => set({ selectedShotId }),

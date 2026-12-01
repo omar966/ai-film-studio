@@ -1,6 +1,8 @@
 // Bridge to the Electron main process. Falls back to a browser stub so the UI can run in a plain browser for development.
 import seedance from '../platforms/seedance.json';
 
+const memModels = []; // browser preview only
+
 const browserStub = {
   isDesktop: false,
   platform: 'browser',
@@ -41,6 +43,15 @@ const browserStub = {
   deletePlatform: async (id) => browserStub.resetPlatform(id),
   openPlatformsFolder: async () => false,
   exportFolder: async (files) => { for (const f of files.filter((f) => !f.dataUrl && !f.copyFrom)) download(f.name.replace(/\//g, '_'), f.content); return 'downloads'; },
+  listModels: async () => memModels.map(({ bytes, ...m }) => m),
+  readModel: async (id) => memModels.find((m) => m.id === id)?.bytes || null,
+  importModels: (kind) => pickFile('.glb,.gltf,.fbx', true).then((files) => Promise.all((files || []).map(async (f) => {
+    const m = { id: 'm_' + Math.random().toString(36).slice(2, 10), ext: f.name.split('.').pop().toLowerCase(), name: f.name.replace(/\.[^.]+$/, ''), kind, source: 'upload', bytes: new Uint8Array(await f.arrayBuffer()) };
+    memModels.push(m); const { bytes, ...meta } = m; return meta;
+  }))),
+  updateModel: async (id, patch) => { const m = memModels.find((x) => x.id === id); Object.assign(m || {}, patch); return m; },
+  deleteModel: async (id) => { const i = memModels.findIndex((m) => m.id === id); if (i >= 0) memModels.splice(i, 1); return true; },
+  openModelsFolder: async () => false,
   copyText: async (t) => { try { await navigator.clipboard.writeText(t); } catch (_) {} return true; },
   openExternal: async (u) => { window.open(u, '_blank'); return true; },
 };

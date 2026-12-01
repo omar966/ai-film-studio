@@ -10,6 +10,10 @@ import { computeCamera, describeMove, autoBlocking } from '../film/camera.js';
 import { patchShot, reframe } from '../film/shotOps.js';
 import { buildShotItem, titleCase } from '../export/promptBuilder.js';
 import { uid } from '../script/parse.js';
+import { PoseGallery, BodyPreview } from '../components/Bodies.jsx';
+import { aiBlocking } from '../ai/tasks.js';
+import { aiReady } from '../ai/run.js';
+import { tripoGenerate } from '../ai/tripo.js';
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -19,7 +23,8 @@ function VariantThumb({ project, shot, variant, label, on, onPick }) {
   const v = { ...shot, ...variant, movement: 'static' };
   const cam = computeCamera(v, layout || { characters: {} }, aspect);
   const scene = project.scenes.find((s) => s.id === shot.sceneId);
-  const url = useFrame({ scene, layout, characters: project.bible.characters, look: lookById(project.direction.look), aspect, key: cam.start, width: 220 });
+  const set = project.bible.locations.find((l) => l.id === scene?.locationId)?.setModel || null;
+  const url = useFrame({ scene, layout, characters: project.bible.characters, look: lookById(project.direction.look), aspect, key: cam.start, width: 220, set });
   return (
     <button className={`gi ${on ? 'on' : ''}`} onClick={onPick} title={label}>
       {url ? <img src={url} alt="" /> : <div className="svgw"><div className="spin" /></div>}
@@ -59,6 +64,11 @@ export default function ShotEditor() {
   const [sel, setSel] = useState(null);
   const [showOthers, setShowOthers] = useState(true);
   const [carryTarget, setCarryTarget] = useState(true);
+  const [blocking, setBlocking] = useState(false);
+  const [tripoText, setTripoText] = useState(null);
+  const library = useStore((s) => s.library);
+  const loadLibrary = useStore((s) => s.loadLibrary);
+  useEffect(() => { loadLibrary(); }, []);
   const carryRef = useRef(carryTarget); carryRef.current = carryTarget;
 
   // stage lifecycle
@@ -97,6 +107,7 @@ export default function ShotEditor() {
     stage.current.setData({
       scene, layout: project.layouts[shot.sceneId], characters: project.bible.characters, look, aspect, shot,
       otherShots: showOthers ? sceneShots.filter((s) => s.id !== shot.id) : [],
+      set: project.bible.locations.find((l) => l.id === scene.locationId)?.setModel || null,
     });
   }, [project, shotId, showOthers]);
 
@@ -132,12 +143,27 @@ export default function ShotEditor() {
   const pick = (patch) => patchShot(shot.id, patch);
   const layout = project.layouts[shot.sceneId] || { characters: {}, props: [] };
   const sceneChars = Object.keys(layout.characters || {});
-  const addProp = (type) => update((d) => {
+  const addProp = (type, modelId) => update((d) => {
     const L = d.layouts[shot.sceneId] || (d.layouts[shot.sceneId] = { characters: {}, props: [] });
     L.props = L.props || [];
     const tg = shot.camera.start.target;
-    L.props.push({ id: uid('pr'), type, x: +(tg[0] + (Math.random() - 0.5) * 2).toFixed(2), z: +(tg[2] - 1.5).toFixed(2), rot: 0, scale: 1 });
+    L.props.push({ id: uid('pr'), type, ...(modelId ? { modelId, size: 1.5 } : {}), x: +(tg[0] + (Math.random() - 0.5) * 2).toFixed(2), z: +(tg[2] - 1.5).toFixed(2), rot: 0, scale: 1 });
   });
+  const runBlocking = async () => {
+    if (!window.confirm('Let AI block this scene? It places the characters (with poses) and props, then re-frames every shot of the scene. You can undo it.')) return;
+    setBlocking(true);
+    try { const n = await aiBlocking(shot.sceneId, library); toast(n ? `Blocked: ${n}` : 'Scene blocked', 'good'); } catch (e) { toast(e.message, 'error'); }
+    setBlocking(false);
+  };
+  const genProp = async () => {
+    const text = tripoText; setTripoText(null);
+    if (!text?.trim()) return;
+    toast('Tripo is generating the prop. Progress is in the bottom bar.', 'info');
+    try { const meta = await tripoGenerate({ name: text.slice(0, 40), kind: 'set', prompt: text }); await loadLibrary(); addProp('model', meta.id); toast('Prop added', 'good'); }
+    catch (e) { toast(e.message, 'error'); }
+  };
+  const setCharPose = (id, pose) => update((d) => { const c = d.layouts[shot.sceneId]?.characters?.[id]; if (c) c.pose = pose; });
+  const setPropSize = (id, size) => update((d) => { const p = d.layouts[shot.sceneId]?.props?.find((x) => x.id === id); if (p) p.size = size; });
   function removeProp(id) { update((d) => { const L = d.layouts[shot.sceneId]; L.props = L.props.filter((p) => p.id !== id); }); setSel(null); stage.current.select(null); }
   const rotateSel = (deg) => update((d) => {
     const L = d.layouts[shot.sceneId];
@@ -172,15 +198,25 @@ export default function ShotEditor() {
               {main === 'director' && <>
                 <Btn sm kind={tool === 'move' ? 'on' : ''} icon="move" onClick={() => setTool('move')} title="Move (G)">Move</Btn>
                 <Btn sm kind={tool === 'rotate' ? 'on' : ''} icon="rotate" onClick={() => setTool('rotate')} title="Rotate (R)">Rotate</Btn>
-                <select className="btn sm" value="" onChange={(e) => e.target.value && addProp(e.target.value)} style={{ background: '#11141bdd' }}>
+                <select className="btn sm" value="" onChange={(e) => { const v = e.target.value; if (!v) return; if (v === '__tripo') setTripoText(''); else if (v.startsWith('model:')) addProp('model', v.slice(6)); else addProp(v); }} style={{ background: '#11141bdd', width: 120 }}>
                   <option value="">+ Add prop</option>
-                  {PROP_TYPES.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+                  <optgroup label="Blocks">{PROP_TYPES.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</optgroup>
+                  {library.filter((m) => m.kind === 'set').length > 0 && <optgroup label="My 3D models">{library.filter((m) => m.kind === 'set').map((m) => <option key={m.id} value={'model:' + m.id}>{m.name}</option>)}</optgroup>}
+                  {api.tripo && <option value="__tripo">Generate with Tripo AI...</option>}
                 </select>
+                <Btn sm kind="ai" icon="sparkle" disabled={blocking || !aiReady()} onClick={runBlocking} title={aiReady() ? 'AI places the characters (with poses) and props from the scene text' : 'Set up an AI engine in Settings'}>{blocking ? 'Blocking...' : 'AI blocking'}</Btn>
                 <Btn sm kind={showOthers ? 'on' : ''} onClick={() => setShowOthers(!showOthers)} title="Show the other shots of this scene as grey cameras (click one to jump to it)">Other cameras</Btn>
                 <Btn sm kind={carryTarget ? 'on' : ''} onClick={() => setCarryTarget(!carryTarget)} title="When you drag the camera, its look-at point moves with it">Carry aim</Btn>
                 <Btn sm onClick={() => window.confirm('Reset the blocking of this scene?') && update((d) => { d.layouts[shot.sceneId].characters = autoBlocking(Object.keys(d.layouts[shot.sceneId].characters)); for (const s of d.shots.filter((x) => x.sceneId === shot.sceneId)) reframe(d, s); })}>Reset blocking</Btn>
               </>}
             </div>
+            {tripoText !== null && (
+              <div className="hud" style={{ top: 52 }}>
+                <input className="inp" autoFocus style={{ width: 340, background: '#11141bee' }} placeholder="Describe the prop, e.g. rusty fishing boat" value={tripoText} onChange={(e) => setTripoText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') genProp(); if (e.key === 'Escape') setTripoText(null); }} />
+                <Btn sm kind="primary" onClick={genProp}>Generate</Btn>
+                <Btn sm onClick={() => setTripoText(null)}>Cancel</Btn>
+              </div>
+            )}
             {sel && main === 'director' && (
               <div className="hud" style={{ top: 'auto', bottom: 54, left: 12 }}>
                 <span className="btn sm" style={{ cursor: 'default' }}><b>{selName}</b></span>
@@ -189,6 +225,12 @@ export default function ShotEditor() {
                   <Btn sm onClick={() => rotateSel(45)}>Turn right</Btn>
                   <Btn sm onClick={() => rotateSel(180)}>Turn around</Btn>
                 </>}
+                {sel.kind === 'prop' && layout.props.find((p) => p.id === sel.id)?.type === 'model' && (
+                  <span className="btn sm" style={{ cursor: 'default' }}>Size
+                    <input type="range" min="0.2" max="12" step="0.1" value={layout.props.find((p) => p.id === sel.id)?.size || 1.5} onChange={(e) => setPropSize(sel.id, Number(e.target.value))} style={{ width: 110, accentColor: 'var(--accent)' }} />
+                    {layout.props.find((p) => p.id === sel.id)?.size || 1.5} m
+                  </span>
+                )}
                 {sel.kind === 'prop' && <Btn sm kind="danger" icon="trash" onClick={() => removeProp(sel.id)}>Delete</Btn>}
               </div>
             )}
@@ -210,6 +252,12 @@ export default function ShotEditor() {
         </div>
 
         <div className="side2">
+          {sel?.kind === 'character' && project.bible.characters.find((c) => c.id === sel.id) && (
+            <Section title={`Pose: ${selName}`} right={<Btn sm kind="ghost" icon="close" onClick={() => { setSel(null); stage.current.select(null); }} />}>
+              <PoseGallery character={project.bible.characters.find((c) => c.id === sel.id)} pose={layout.characters[sel.id]?.pose || 'stand'} onPick={(p) => setCharPose(sel.id, p)} />
+              <p className="small dim" style={{ margin: '6px 0 0' }}>The pose applies to the whole scene and goes into the prompt. Change the body in the Story bible.</p>
+            </Section>
+          )}
           <Section title="Shot size">
             <div className="gal">
               {SHOT_SIZES.map((s) => <VariantThumb key={s.id} project={project} shot={shot} variant={{ size: s.id }} label={`${s.short} · ${s.label}`} on={shot.size === s.id} onPick={() => pick({ size: s.id })} />)}
