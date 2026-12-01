@@ -8,6 +8,7 @@ import BibleView, { refStats } from './views/BibleView.jsx';
 import ShotsView from './views/ShotsView.jsx';
 import ShotEditor from './views/ShotEditor.jsx';
 import ExportView from './views/ExportView.jsx';
+import EditView from './views/EditView.jsx';
 import SettingsView from './views/SettingsView.jsx';
 import { cancelJob } from './ai/run.js';
 
@@ -16,6 +17,7 @@ const STEPS = [
   { id: 'direction', label: 'Direction', icon: 'direction', hint: 'Look and style' },
   { id: 'bible', label: 'Story bible', icon: 'bible', hint: 'Cast, wardrobe, places' },
   { id: 'shots', label: 'Shots', icon: 'shots', hint: 'Shot list and 3D previz' },
+  { id: 'edit', label: 'Edit', icon: 'film', hint: 'Voices, pacing, music, cut' },
   { id: 'export', label: 'Export', icon: 'export', hint: 'Prompts for your platform' },
 ];
 
@@ -105,6 +107,7 @@ export default function App() {
     direction: project.direction.answered,
     bible: project.bible.characters.length > 0 && (need === 0 || have >= need),
     shots: project.shots.length > 0,
+    edit: project.shots.some((s) => (s.dialogue || []).some((l) => l.audio)) || !!project.edit?.music?.length,
     export: false,
   };
   if (!ready) return <div style={{ display: 'grid', placeItems: 'center', height: '100vh' }}><div className="spin" /></div>;
@@ -149,6 +152,7 @@ export default function App() {
         {view === 'direction' && <DirectionView />}
         {view === 'bible' && <BibleView />}
         {view === 'shots' && <ShotsView />}
+        {view === 'edit' && <EditView />}
         {view === 'export' && <ExportView />}
         {view === 'settings' && <SettingsView />}
       </main>

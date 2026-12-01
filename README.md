@@ -45,7 +45,8 @@ npm run dist:linux   # Linux AppImage
 | **3. Story bible** | **AI breakdown** finds characters (with visual descriptions), **costumes per scene** and locations. **Quick breakdown** does the same offline from the script. The app works out **how many reference images each one needs** (lead: 4, supporting: 3, minor: 1, extra: 0, locations: 1 to 3) and shows a readiness meter. Drop images onto the slots. |
 | **4. Shots** | **AI plan** creates a shot list per scene (size, angle, move, lens, duration, subjects, dialogue, sound). **Quick shot list** works offline. Each shot card shows the rendered frame and a top-down plan. Change anything from the card. |
 | **3D editor** | Click a frame to open it. Drag characters, props, the **start (green)** and **end (red)** camera and their look-at points. Switch to **Through the lens** and drag to frame the shot like a camera operator. Press **Play** to watch the move. Choose size, angle and lens from **rendered thumbnails of your actual scene**, and camera moves from animated diagrams. When you drag the camera, the app works out the move name (push in, orbit, crane...) so the prompt follows what you built. The prompt preview updates live. |
-| **5. Export** | Choose the platform, then **Shot by shot** or **Multi-shot** (several shots in one 15 s Seedance generation with timestamps). Use **Instant template** or **AI-written** prompts. Copy one or all, or **Export folder**, which writes `prompts.md / .json / .csv`, a `storyboard.html`, your reference images and a previz frame for every shot. |
+| **5. Edit** | Voice every line (your computer's voices, ElevenLabs, or record your own voice), fit shot lengths to the dialogue, then cut: reorder shots, trim or extend them, re-time and adjust speech, add music with fades. Export the cut as a video with sound, or the mix as WAV. |
+| **6. Export** | Choose the platform, then **Shot by shot** or **Multi-shot** (several shots in one 15 s Seedance generation with timestamps). Use **Instant template** or **AI-written** prompts. Copy one or all, or **Export folder**, which writes `prompts.md / .json / .csv`, a `storyboard.html`, your reference images and a previz frame for every shot. |
 
 Composition goes into the prompt: the app projects your 3D blocking through the lens and writes things like *"Noor frame left, foreground, facing camera; Elias frame right, background, in profile."*
 
@@ -100,6 +101,13 @@ Each platform is a JSON profile that holds its limits (durations, max reference 
 - **Animatics:** render the whole film, one scene or one shot to MP4 (or WebM) at 480p, 720p or 1080p and 24, 25 or 30 fps. Optional shot number and timecode burn-in, dialogue subtitles and scene title cards.
 
 AI engines that can look at images: Claude Code, Codex (ChatGPT) and Gemini CLI.
+
+## Voices, pacing and editing (Edit step)
+
+- **Voices:** each speaking character gets a voice. **Computer voice** uses the voices built into Windows, macOS or Linux (free and offline, adjustable speed). **ElevenLabs** uses your API key, stored encrypted. **My voice** records you with the microphone: select a line, then click *Record my voice*.
+- **Pacing:** *Voice all lines*, then *Fit shots to dialogue* sets every shot's length from its spoken lines, and the script becomes a timeline.
+- **Timeline:** Picture, Dialogue and Music tracks with thumbnails and waveforms. Drag shots to reorder them, drag a shot's edges to trim the start or extend the end, and drag lines to re-time speech. The inspector sets a line's text (regenerate after editing), volume and speed, and a music clip's volume, fades and position. Space plays the cut with sound.
+- **Export:** *Export video* renders the cut with the mixed sound (MP4 with AAC, or Opus where AAC is unavailable). *Export audio* saves the mix as WAV.
 
 ## Shortcuts
 `Ctrl+S` save · `Ctrl+Z` / `Ctrl+Y` undo / redo · in the 3D editor: `Space` play, `G` move, `R` rotate, `C` swap views, `Alt+←/→` previous / next shot, `Del` delete prop, `Esc` close.

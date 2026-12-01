@@ -45,10 +45,21 @@ const browserStub = {
   exportFolder: async (files) => { for (const f of files.filter((f) => !f.dataUrl && !f.copyFrom)) download(f.name.replace(/\//g, '_'), f.content); return 'downloads'; },
   listModels: async () => memModels.map(({ bytes, ...m }) => m),
   readModel: async (id) => memModels.find((m) => m.id === id)?.bytes || null,
-  importModels: (kind) => pickFile('.glb,.gltf,.fbx', true).then((files) => Promise.all((files || []).map(async (f) => {
+  importModels: (kind) => pickFile(kind === 'audio' ? 'audio/*,.wav,.mp3,.ogg,.m4a' : kind === 'hdri' ? '.hdr,.exr,.jpg,.jpeg,.png' : '.glb,.gltf,.fbx', true).then((files) => Promise.all((files || []).map(async (f) => {
     const m = { id: 'm_' + Math.random().toString(36).slice(2, 10), ext: f.name.split('.').pop().toLowerCase(), name: f.name.replace(/\.[^.]+$/, ''), kind, source: 'upload', bytes: new Uint8Array(await f.arrayBuffer()) };
     memModels.push(m); const { bytes, ...meta } = m; return meta;
   }))),
+  saveModel: async ({ data, ...meta }) => { const m = { id: 'm_' + Math.random().toString(36).slice(2, 10), source: 'upload', ...meta, ...(meta.extra || {}), bytes: new Uint8Array(data) }; memModels.push(m); const { bytes, ...out } = m; return out; },
+  ttsVoices: async () => (window.speechSynthesis?.getVoices() || []).map((v) => ({ id: v.name, name: v.name, lang: v.lang })),
+  ttsSpeak: async ({ text }) => { // browser preview: a short tone sized like speech, so the edit can be tested
+    const sr = 22050, dur = Math.max(0.8, text.split(/\s+/).length / 2.6); const n = Math.floor(sr * dur);
+    const dv = new DataView(new ArrayBuffer(44 + n * 2)); const w = (o, s2) => [...s2].forEach((c, i) => dv.setUint8(o + i, c.charCodeAt(0)));
+    w(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); w(8, 'WAVE'); w(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true); dv.setUint32(24, sr, true); dv.setUint32(28, sr * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); w(36, 'data'); dv.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) { const env = Math.abs(Math.sin((i / sr) * 7)); dv.setInt16(44 + i * 2, Math.sin(i / sr * 2 * Math.PI * 180) * env * 9000, true); }
+    return new Uint8Array(dv.buffer);
+  },
+  hasSecret: async () => false,
+  setSecret: async () => true,
   updateModel: async (id, patch) => { const m = memModels.find((x) => x.id === id); Object.assign(m || {}, patch); return m; },
   deleteModel: async (id) => { const i = memModels.findIndex((m) => m.id === id); if (i >= 0) memModels.splice(i, 1); return true; },
   openModelsFolder: async () => false,

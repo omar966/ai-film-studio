@@ -1,5 +1,5 @@
 // AI Film Studio: Electron main process
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, safeStorage } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, safeStorage, session, systemPreferences } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -94,6 +94,9 @@ ipcMain.handle('update:install', () => { if (autoUpdater) autoUpdater.quitAndIns
 
 app.whenReady().then(() => {
   fixPath();
+  // microphone for recording your own voice
+  session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'media' || perm === 'clipboard-sanitized-write'));
+  session.defaultSession.setPermissionCheckHandler((_wc, perm) => perm === 'media');
   createWindow();
   setupUpdates();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
@@ -336,8 +339,8 @@ ipcMain.handle('models:read', (_e, id) => {
   try { return new Uint8Array(fs.readFileSync(path.join(modelsDir(), `${id}.${m.ext}`))); } catch (_) { return null; }
 });
 ipcMain.handle('models:import', async (_e, kind) => {
-  const r = await dialog.showOpenDialog(win, { title: kind === 'hdri' ? 'Import an HDRI or 360 panorama' : kind === 'set' ? 'Import a 3D set piece' : 'Import a character model', properties: ['openFile', 'multiSelections'],
-    filters: kind === 'hdri' ? [{ name: 'HDRI / panorama', extensions: ['hdr', 'exr', 'jpg', 'jpeg', 'png'] }] : [{ name: '3D models', extensions: ['glb', 'gltf', 'fbx'] }] });
+  const r = await dialog.showOpenDialog(win, { title: kind === 'audio' ? 'Import music or sound' : kind === 'hdri' ? 'Import an HDRI or 360 panorama' : kind === 'set' ? 'Import a 3D set piece' : 'Import a character model', properties: ['openFile', 'multiSelections'],
+    filters: kind === 'hdri' ? [{ name: 'HDRI / panorama', extensions: ['hdr', 'exr', 'jpg', 'jpeg', 'png'] }] : kind === 'audio' ? [{ name: 'Audio', extensions: ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'webm'] }] : [{ name: '3D models', extensions: ['glb', 'gltf', 'fbx'] }] });
   if (r.canceled) return [];
   return r.filePaths.map((p) => addModel(fs.readFileSync(p), { name: path.basename(p).replace(/\.[^.]+$/, ''), ext: path.extname(p).slice(1), kind, source: 'upload' }));
 });
@@ -403,4 +406,83 @@ ipcMain.handle('file:saveBinary', async (_e, { data, defaultName, filters }) => 
   fs.writeFileSync(r.filePath, Buffer.from(data));
   shell.showItemInFolder(r.filePath);
   return r.filePath;
+});
+
+// ---------- secrets (API keys) stored with OS encryption
+const secretFile = (name) => path.join(userDir(), `${name}.key`);
+function getSecret(name) {
+  try {
+    const raw = fs.readFileSync(secretFile(name));
+    if (raw.slice(0, 4).toString() === 'enc:') return safeStorage.decryptString(raw.slice(4));
+    return raw.toString('utf8').replace(/^plain:/, '');
+  } catch (_) { return null; }
+}
+ipcMain.handle('secret:set', (_e, name, value) => {
+  if (!/^[a-z0-9-]+$/.test(name)) return false;
+  if (!value) { try { fs.unlinkSync(secretFile(name)); } catch (_) {} return true; }
+  fs.mkdirSync(userDir(), { recursive: true });
+  if (safeStorage.isEncryptionAvailable()) fs.writeFileSync(secretFile(name), Buffer.concat([Buffer.from('enc:'), safeStorage.encryptString(value.trim())]));
+  else fs.writeFileSync(secretFile(name), 'plain:' + value.trim());
+  return true;
+});
+ipcMain.handle('secret:has', (_e, name) => !!getSecret(name));
+ipcMain.handle('mic:ask', async () => { if (isMac) { try { return await systemPreferences.askForMediaAccess('microphone'); } catch (_) { return false; } } return true; });
+
+// ---------- text to speech: the computer's own voices (Windows SAPI, macOS say, Linux espeak-ng)
+function runCapture(cmd, args, opts = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { env: process.env, windowsHide: true, timeout: 120000, maxBuffer: 20 * 1024 * 1024, ...opts }, (err, stdout, stderr) => {
+      if (err) reject(new Error((stderr || err.message || '').toString().slice(0, 400))); else resolve(stdout.toString());
+    });
+  });
+}
+const PS = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command'];
+ipcMain.handle('tts:voices', async () => {
+  try {
+    if (isWin) {
+      const out = await runCapture('powershell.exe', [...PS, "Add-Type -AssemblyName System.Speech; (New-Object System.Speech.Synthesis.SpeechSynthesizer).GetInstalledVoices() | ForEach-Object { $_.VoiceInfo.Name + '|' + $_.VoiceInfo.Gender + '|' + $_.VoiceInfo.Culture }"]);
+      return out.split(/\r?\n/).filter(Boolean).map((l) => { const [name, gender, lang] = l.split('|'); return { id: name, name, gender, lang }; });
+    }
+    if (isMac) {
+      const out = await runCapture('say', ['-v', '?']);
+      return out.split('\n').filter(Boolean).map((l) => { const m = l.match(/^(.+?)\s{2,}(\S+)\s+#/); return m ? { id: m[1].trim(), name: m[1].trim(), lang: m[2] } : null; }).filter(Boolean);
+    }
+    const out = await runCapture('espeak-ng', ['--voices']);
+    return out.split('\n').slice(1).filter(Boolean).map((l) => { const c = l.trim().split(/\s+/); return { id: c[3], name: `${c[3]} (${c[1]})`, gender: c[2] === 'M' ? 'Male' : c[2] === 'F' ? 'Female' : '', lang: c[1] }; });
+  } catch (e) { return []; }
+});
+ipcMain.handle('tts:speak', async (_e, { text, voice, rate = 1 }) => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'afs-tts-'));
+  const txt = path.join(tmp, 'line.txt'); const wav = path.join(tmp, 'line.wav');
+  fs.writeFileSync(txt, text, 'utf8');
+  try {
+    if (isWin) {
+      const r = Math.max(-10, Math.min(10, Math.round((rate - 1) * 10)));
+      const v = voice ? `try { $s.SelectVoice('${String(voice).replace(/'/g, "''")}') } catch {};` : '';
+      await runCapture('powershell.exe', [...PS, `Add-Type -AssemblyName System.Speech; $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; ${v} $s.Rate = ${r}; $s.SetOutputToWaveFile('${wav.replace(/'/g, "''")}'); $s.Speak([IO.File]::ReadAllText('${txt.replace(/'/g, "''")}')); $s.Dispose()`]);
+    } else if (isMac) {
+      await runCapture('say', [...(voice ? ['-v', voice] : []), '-r', String(Math.round(180 * rate)), '-f', txt, '-o', wav, '--file-format=WAVE', '--data-format=LEI16@22050']);
+    } else {
+      await runCapture('espeak-ng', [...(voice ? ['-v', voice] : []), '-s', String(Math.round(170 * rate)), '-f', txt, '-w', wav]);
+    }
+    return new Uint8Array(fs.readFileSync(wav));
+  } finally { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {} }
+});
+
+// ---------- ElevenLabs (optional, your own key)
+ipcMain.handle('eleven:voices', async () => {
+  const key = getSecret('elevenlabs'); if (!key) throw new Error('No ElevenLabs key');
+  const r = await fetch('https://api.elevenlabs.io/v1/voices', { headers: { 'xi-api-key': key } });
+  if (!r.ok) throw new Error(`ElevenLabs ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  const j = await r.json();
+  return (j.voices || []).map((v) => ({ id: v.voice_id, name: v.name, gender: v.labels?.gender || '', lang: v.labels?.accent || '' }));
+});
+ipcMain.handle('eleven:speak', async (_e, { text, voice, model, stability, style }) => {
+  const key = getSecret('elevenlabs'); if (!key) throw new Error('No ElevenLabs key');
+  const r = await fetch(`https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voice)}?output_format=mp3_44100_128`, {
+    method: 'POST', headers: { 'xi-api-key': key, 'Content-Type': 'application/json', Accept: 'audio/mpeg' },
+    body: JSON.stringify({ text, model_id: model || 'eleven_multilingual_v2', voice_settings: { stability: stability ?? 0.45, similarity_boost: 0.8, style: style ?? 0.2 } }),
+  });
+  if (!r.ok) throw new Error(`ElevenLabs ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  return new Uint8Array(await r.arrayBuffer());
 });

@@ -14,6 +14,14 @@ import { sceneLighting } from '../three/lighting.js';
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
 const tc = (sec, fps) => { const f = Math.floor(sec * fps); const s = Math.floor(f / fps); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}:${String(f % fps).padStart(2, '0')}`; };
 
+async function pickAudio(container) {
+  const tries = container === 'mp4' ? [['mp4a.40.2', 'aac'], ['opus', 'opus']] : [['opus', 'A_OPUS']];
+  for (const [codec, mux] of tries) {
+    try { const cfg = { codec, sampleRate: 48000, numberOfChannels: 2, bitrate: 192000 }; if ((await AudioEncoder.isConfigSupported(cfg)).supported) return { cfg, mux }; } catch (_) {}
+  }
+  return null;
+}
+
 async function pickCodec(width, height, fps) {
   const tries = [
     { container: 'mp4', codec: 'avc1.640028', muxCodec: 'avc' },
@@ -76,9 +84,11 @@ export async function renderAnimatic(project, shots, opts = {}, onProgress, isCa
   const aspect = aspectValue(project.direction.aspect);
   const H = even(opts.height || 720), W = even(H * aspect);
   const codec = await pickCodec(W, H, fps);
+  const aud = opts.audio ? await pickAudio(codec.container) : null;
+  const audioTrack = aud ? { codec: aud.mux, numberOfChannels: 2, sampleRate: 48000 } : undefined;
   const muxer = codec.container === 'mp4'
-    ? new Mp4Muxer({ target: new Mp4Target(), video: { codec: codec.muxCodec, width: W, height: H, frameRate: fps }, fastStart: 'in-memory' })
-    : new WebmMuxer({ target: new WebmTarget(), video: { codec: codec.muxCodec, width: W, height: H, frameRate: fps } });
+    ? new Mp4Muxer({ target: new Mp4Target(), video: { codec: codec.muxCodec, width: W, height: H, frameRate: fps }, audio: audioTrack, fastStart: 'in-memory', firstTimestampBehavior: 'offset' })
+    : new WebmMuxer({ target: new WebmTarget(), video: { codec: codec.muxCodec, width: W, height: H, frameRate: fps }, audio: audioTrack, firstTimestampBehavior: 'offset' });
   let encErr = null;
   const enc = new VideoEncoder({ output: (chunk, meta) => muxer.addVideoChunk(chunk, meta), error: (e) => { encErr = e; } });
   enc.configure(codec.config);
@@ -95,7 +105,10 @@ export async function renderAnimatic(project, shots, opts = {}, onProgress, isCa
   const world = new World();
   const cam = new THREE.PerspectiveCamera();
   const look = lookById(project.direction.look);
-  const total = shots.reduce((n, s) => n + Math.round((s.duration || 5) * fps), 0) + (opts.cards ? shots.filter((s, i) => i === 0 || shots[i - 1].sceneId !== s.sceneId).length * fps : 0);
+  const clips = opts.clips || shots.map((s) => ({ shot: s, in: 0, dur: s.duration || 5 }));
+  if (opts.clips) opts.cards = false;
+  shots = clips.map((c) => c.shot);
+  const total = clips.reduce((n, c) => n + Math.round(c.dur * fps), 0) + (opts.cards ? shots.filter((s, i) => i === 0 || shots[i - 1].sceneId !== s.sceneId).length * fps : 0);
   let frame = 0, time = 0;
   const push = async () => {
     const vf = new VideoFrame(out, { timestamp: Math.round((frame * 1e6) / fps), duration: Math.round(1e6 / fps) });
@@ -118,11 +131,12 @@ export async function renderAnimatic(project, shots, opts = {}, onProgress, isCa
       }
       await preload(modelIdsFor({ characters: project.bible.characters, layout, set }));
       world.setEnvironment({ look, intExt: scene?.intExt || 'INT', time: scene?.time || 'DAY', set });
-      const n = Math.round((shot.duration || 5) * fps);
+      const clip = clips[si];
+      const n = Math.round(clip.dur * fps);
       const lines = (shot.dialogue || []).filter((l) => l.line);
       for (let f = 0; f < n; f++) {
         if (isCancelled?.()) throw new Error('Cancelled');
-        const t = n > 1 ? f / (n - 1) : 0;
+        const t = Math.min(1, (clip.in + (n > 1 ? (f / (n - 1)) * clip.dur : 0)) / Math.max(0.01, shot.duration || 5));
         world.setLayout(layoutAt(layout, shot, t), project.bible.characters);
         world.setLighting(renderer, sceneLighting(project, shot.sceneId));
         applyKey(cam, sampleCamera(shot.camera, t), aspect);
@@ -137,8 +151,25 @@ export async function renderAnimatic(project, shots, opts = {}, onProgress, isCa
       }
     }
     await enc.flush();
+    if (aud && opts.audio) {
+      onProgress?.(0.99);
+      const ab = opts.audio; let aerr = null;
+      const aenc = new AudioEncoder({ output: (chunk, meta) => muxer.addAudioChunk(chunk, meta), error: (e) => { aerr = e; } });
+      aenc.configure(aud.cfg);
+      const N = Math.min(ab.length, Math.round(time * 48000)), CH = 1024;
+      const L = ab.getChannelData(0), R = ab.numberOfChannels > 1 ? ab.getChannelData(1) : L;
+      for (let i = 0; i < N; i += CH) {
+        const len = Math.min(CH, N - i); const data = new Float32Array(len * 2);
+        data.set(L.subarray(i, i + len), 0); data.set(R.subarray(i, i + len), len);
+        const ad = new AudioData({ format: 'f32-planar', sampleRate: 48000, numberOfFrames: len, numberOfChannels: 2, timestamp: Math.round((i / 48000) * 1e6), data });
+        aenc.encode(ad); ad.close();
+        if (aenc.encodeQueueSize > 20) await new Promise((r) => setTimeout(r, 0));
+      }
+      await aenc.flush(); aenc.close();
+      if (aerr) throw aerr;
+    }
     muxer.finalize();
-    return { data: muxer.target.buffer, ext: codec.container, width: W, height: H, seconds: time };
+    return { data: muxer.target.buffer, ext: codec.container, width: W, height: H, seconds: time, audio: !!aud };
   } finally {
     try { enc.close(); } catch (_) {}
     renderer.dispose();

@@ -22,6 +22,14 @@ contextBridge.exposeInMainWorld('api', {
     balance: (a) => ipcRenderer.invoke('tripo:balance', a),
     download: (a) => ipcRenderer.invoke('tripo:download', a),
   },
+  // voices and secrets
+  setSecret: (n, v) => ipcRenderer.invoke('secret:set', n, v),
+  hasSecret: (n) => ipcRenderer.invoke('secret:has', n),
+  askMic: () => ipcRenderer.invoke('mic:ask'),
+  ttsVoices: () => ipcRenderer.invoke('tts:voices'),
+  ttsSpeak: (a) => ipcRenderer.invoke('tts:speak', a),
+  elevenVoices: () => ipcRenderer.invoke('eleven:voices'),
+  elevenSpeak: (a) => ipcRenderer.invoke('eleven:speak', a),
   // updates
   getUpdate: () => ipcRenderer.invoke('update:get'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),
