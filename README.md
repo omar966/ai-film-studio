@@ -1,0 +1,100 @@
+# AI Film Studio
+
+A desktop app for directing AI films quickly and visually.
+
+**Script → Direction → Story bible → Shots (3D previz) → Prompts for your video model**
+
+You import a script, answer a visual direction interview, and get a shot list where every shot has a rendered 3D frame and a top-down camera plan. Edit the camera by dragging it in 3D or by picking from rendered options. The app then writes prompts in the exact format of the video platform you choose (Seedance first), including reference image tags and an upload list.
+
+---
+
+## Run it
+
+### Windows: download and install
+**[⬇ Download AI Film Studio for Windows](https://github.com/omar966/ai-film-studio/releases/latest/download/AI-Film-Studio-Setup.exe)**
+
+This link always gives you the newest version. Run the installer once. After that the app **updates itself**: it checks for new versions when it starts and every few hours, downloads them in the background, and shows a *restart to update* button in the bottom bar. Your projects and settings are kept. Re-running the installer repairs or reinstalls the app; uninstall it from Windows Settings → Apps.
+
+The installer isn't code-signed yet, so Windows SmartScreen may warn you: click **More info → Run anyway**.
+
+### Publishing a new version
+1. Change `"version"` in `package.json` (for example `0.1.1`).
+2. Commit and push a matching tag: `git tag v0.1.1 && git push origin main --tags`.
+3. GitHub Actions (`.github/workflows/release.yml`) builds the Windows installer and publishes the release. Installed apps update themselves.
+
+### From source (Windows, macOS, Linux)
+Needs [Node.js 20+](https://nodejs.org).
+
+```bash
+npm install
+npm start            # build and open the app
+npm run dev          # development mode with hot reload
+npm run dist:win     # Windows installer + portable exe in release/
+npm run dist:mac     # macOS .dmg (run this on a Mac)
+npm run dist:linux   # Linux AppImage
+```
+
+---
+
+## The workflow
+
+| Step | What you do |
+|---|---|
+| **1. Script** | Drop in a **PDF, Fountain, Final Draft (.fdx) or text** file, or **paste** the whole script or one scene at a time. Scenes are split by their headings. You can edit, reorder or delete scenes. |
+| **2. Direction** | Pick a **look** (12 styles, each shown as your own scene lit that way), frame shape, camera personality, lens feel, coverage, pacing, texture and genre. Or click **Suggest from my script** to let your AI propose all of it. |
+| **3. Story bible** | **AI breakdown** finds characters (with visual descriptions), **costumes per scene** and locations. **Quick breakdown** does the same offline from the script. The app works out **how many reference images each one needs** (lead: 4, supporting: 3, minor: 1, extra: 0, locations: 1 to 3) and shows a readiness meter. Drop images onto the slots. |
+| **4. Shots** | **AI plan** creates a shot list per scene (size, angle, move, lens, duration, subjects, dialogue, sound). **Quick shot list** works offline. Each shot card shows the rendered frame and a top-down plan. Change anything from the card. |
+| **3D editor** | Click a frame to open it. Drag characters, props, the **start (green)** and **end (red)** camera and their look-at points. Switch to **Through the lens** and drag to frame the shot like a camera operator. Press **Play** to watch the move. Choose size, angle and lens from **rendered thumbnails of your actual scene**, and camera moves from animated diagrams. When you drag the camera, the app works out the move name (push in, orbit, crane...) so the prompt follows what you built. The prompt preview updates live. |
+| **5. Export** | Choose the platform, then **Shot by shot** or **Multi-shot** (several shots in one 15 s Seedance generation with timestamps). Use **Instant template** or **AI-written** prompts. Copy one or all, or **Export folder**, which writes `prompts.md / .json / .csv`, a `storyboard.html`, your reference images and a previz frame for every shot. |
+
+Composition goes into the prompt: the app projects your 3D blocking through the lens and writes things like *"Noor frame left, foreground, facing camera; Elias frame right, background, in profile."*
+
+---
+
+## AI engines (your own accounts, no API keys)
+
+The app runs AI command-line tools already installed on your computer, so it uses your existing subscriptions. Open **Settings → AI engines** to see what's found. Use **Install** and **Log in** (these open a terminal) and **Test**, and pick the default engine in the top bar.
+
+| Engine | Install | Log in |
+|---|---|---|
+| Claude Code | `npm install -g @anthropic-ai/claude-code` | `claude` |
+| Codex CLI (ChatGPT) | `npm install -g @openai/codex` | `codex login` |
+| Gemini CLI | `npm install -g @google/gemini-cli` | `gemini` |
+| OpenCode | `npm install -g opencode-ai` | `opencode auth login` |
+| Grok CLI (community) | `npm install -g @vibe-kit/grok-cli` | `grok` (needs an xAI key) |
+| Qwen Code | `npm install -g @qwen-code/qwen-code` | `qwen` |
+| Cursor Agent | see cursor.com/cli | `cursor-agent login` |
+| Ollama (offline, free) | ollama.com/download | `ollama pull llama3.1` |
+
+Every engine's command, arguments and model can be changed under **Configure**, and you can add any other CLI as a **Custom command**. Without any engine, the offline **Quick** buttons still give you a full workflow.
+
+---
+
+## Video platforms are editable "skills"
+
+Each platform is a JSON profile that holds its limits (durations, max reference images, aspect ratios), reference-tag syntax (Seedance: `@Image1`), prompt template, multi-shot format, camera vocabulary and a prompting guide.
+
+- **Settings → Video platforms → Create with AI**: type a model name (Kling 2.5, MiniMax Hailuo, Veo 3, Runway...) and your AI engine writes a new profile. Claude Code can research the current docs while it does this.
+- **Update with AI** refreshes a profile when the model changes. **Edit** opens the JSON and the guide directly.
+- Profiles are stored in your user data folder. **Open profiles folder** shows where.
+
+> The built-in Seedance 2.0 profile (4 to 15 s clips, up to 9 reference images, `@ImageN` tags, native audio, multi-shot) reflects what was known when it was written. Run **Update with AI** once to check it against the current docs.
+
+---
+
+## Shortcuts
+`Ctrl+S` save · `Ctrl+Z` / `Ctrl+Y` undo / redo · in the 3D editor: `Space` play, `G` move, `R` rotate, `C` swap views, `Alt+←/→` previous / next shot, `Del` delete prop, `Esc` close.
+
+Projects save as `.afilm` files. Everything is also autosaved and restored the next time you open the app.
+
+## Code map
+```
+electron/main.cjs        desktop shell: runs AI CLIs, files, platform profiles, export
+platforms/seedance.json  built-in Seedance profile
+src/script/              PDF / Fountain / FDX / paste parsing
+src/film/                film vocabulary, camera math, breakdown and shot logic
+src/three/               3D world, interactive stage, thumbnail renderer
+src/ai/                  engine registry, runner, AI tasks and prompts
+src/export/              platform prompt builder
+src/views/               the screens
+```

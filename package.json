@@ -1,0 +1,93 @@
+{
+  "name": "ai-film-studio",
+  "productName": "AI Film Studio",
+  "version": "0.1.0",
+  "description": "Script to shot list to 3D previz to AI video prompts.",
+  "main": "electron/main.cjs",
+  "type": "module",
+  "scripts": {
+    "dev": "concurrently -k -n vite,app \"vite\" \"wait-on tcp:5173 && cross-env VITE_DEV_SERVER=http://localhost:5173 electron .\"",
+    "build": "vite build",
+    "start": "vite build && electron .",
+    "dist": "vite build && electron-builder",
+    "dist:win": "vite build && electron-builder --win",
+    "dist:mac": "vite build && electron-builder --mac",
+    "dist:linux": "vite build && electron-builder --linux",
+    "release:win": "vite build && electron-builder --win --publish always"
+  },
+  "build": {
+    "appId": "com.aifilmstudio.app",
+    "productName": "AI Film Studio",
+    "files": [
+      "dist/**",
+      "electron/**",
+      "platforms/**",
+      "build/icon.png",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.png",
+      "artifactName": "AI-Film-Studio-Setup.${ext}"
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "build/icon.png",
+      "category": "public.app-category.video"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "build/icon.png",
+      "category": "AudioVideo"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "deleteAppDataOnUninstall": false,
+      "shortcutName": "AI Film Studio",
+      "artifactName": "AI-Film-Studio-Setup.${ext}"
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "omar966",
+        "repo": "ai-film-studio",
+        "releaseType": "release"
+      }
+    ]
+  },
+  "dependencies": {
+    "cross-spawn": "^7.0.6",
+    "electron-updater": "^6.8.11",
+    "immer": "^10.2.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^5.0.0",
+    "concurrently": "^9.2.0",
+    "cross-env": "^10.0.0",
+    "electron": "^38.0.0",
+    "electron-builder": "^26.0.0",
+    "pdfjs-dist": "^5.4.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "three": "^0.180.0",
+    "vite": "^7.1.0",
+    "wait-on": "^9.0.0",
+    "zustand": "^5.0.0"
+  },
+  "author": "AI Film Studio",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/omar966/ai-film-studio.git"
+  }
+}

@@ -1,0 +1,118 @@
+// Offscreen renderer for shot thumbnails and visual option galleries, plus frame analysis for prompts.
+import * as THREE from 'three';
+import { useEffect, useState } from 'react';
+import { World, applyKey } from './world.js';
+import { lookById, aspectValue } from '../film/vocab.js';
+
+let renderer = null, world = null, cam = null, gray = null;
+function init() {
+  if (renderer) return;
+  renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  world = new World();
+  cam = new THREE.PerspectiveCamera(40, 16 / 9, 0.05, 500);
+  gray = document.createElement('canvas');
+}
+
+export function renderFrame({ scene, layout, characters, look, aspect, key, width = 384 }) {
+  init();
+  const h = Math.max(40, Math.round(width / aspect));
+  renderer.setSize(width, h, false);
+  world.setEnvironment({ look, intExt: scene?.intExt || 'INT', time: scene?.time || 'DAY' });
+  world.setLayout(layout || { characters: {}, props: [] }, characters || []);
+  applyKey(cam, key, aspect);
+  cam.layers.set(0);
+  renderer.render(world.scene, cam);
+  if (look.mono) {
+    gray.width = width; gray.height = h;
+    const g = gray.getContext('2d');
+    g.filter = 'grayscale(1) contrast(1.15)';
+    g.drawImage(renderer.domElement, 0, 0);
+    return gray.toDataURL('image/jpeg', 0.82);
+  }
+  return renderer.domElement.toDataURL('image/jpeg', 0.82);
+}
+
+// ---- cache + queue so lists of thumbnails don't freeze the UI
+const cache = new Map();
+const pending = new Map();
+let queue = [];
+let running = false;
+function pump() {
+  if (running) return;
+  running = true;
+  const step = () => {
+    const t0 = performance.now();
+    while (queue.length && performance.now() - t0 < 24) {
+      const { key, args } = queue.shift();
+      try {
+        const url = renderFrame(args);
+        cache.set(key, url);
+        if (cache.size > 800) cache.delete(cache.keys().next().value);
+        (pending.get(key) || []).forEach((fn) => fn(url));
+      } catch (e) { console.error(e); }
+      pending.delete(key);
+    }
+    if (queue.length) setTimeout(step, 0); else running = false;
+  };
+  setTimeout(step, 0);
+}
+export function requestFrame(args) {
+  const key = JSON.stringify([args.scene?.intExt, args.scene?.time, args.layout, args.characters?.map((c) => [c.id, c.name, c.color]), args.look.id, args.aspect, args.key, args.width]);
+  if (cache.has(key)) return Promise.resolve(cache.get(key));
+  return new Promise((resolve) => {
+    if (!pending.has(key)) { pending.set(key, []); queue.push({ key, args }); pump(); }
+    pending.get(key).push(resolve);
+  });
+}
+
+export function shotFrameArgs(project, shot, which = 'start', width = 384, override) {
+  const scene = project.scenes.find((s) => s.id === shot.sceneId);
+  const camState = override || shot.camera;
+  return {
+    scene, layout: project.layouts[shot.sceneId], characters: project.bible.characters,
+    look: lookById(project.direction.look), aspect: aspectValue(project.direction.aspect),
+    key: camState[which] || camState.start, width,
+  };
+}
+
+export function useFrame(args) {
+  const [url, setUrl] = useState(null);
+  const sig = args ? JSON.stringify([args.layout, args.key, args.look?.id, args.aspect, args.scene?.id, args.scene?.time, args.characters?.length, args.width]) : '';
+  useEffect(() => {
+    if (!args) return;
+    let alive = true;
+    requestFrame(args).then((u) => alive && setUrl(u));
+    return () => { alive = false; };
+  }, [sig]);
+  return url;
+}
+
+// Where each character sits in the frame at the start of the shot (used to write composition into prompts)
+export function analyzeFrame(project, shot, which = 'start') {
+  const layout = project.layouts[shot.sceneId];
+  if (!layout) return [];
+  const c = new THREE.PerspectiveCamera();
+  applyKey(c, shot.camera[which], aspectValue(project.direction.aspect));
+  const out = [];
+  for (const [id, p] of Object.entries(layout.characters || {})) {
+    const ch = project.bible.characters.find((x) => x.id === id);
+    if (!ch) continue;
+    const head = new THREE.Vector3(p.x, 1.6, p.z).project(c);
+    const feet = new THREE.Vector3(p.x, 0.05, p.z).project(c);
+    const mid = new THREE.Vector3(p.x, 1.1, p.z).project(c);
+    const inFront = head.z < 1 && head.z > -1;
+    const visible = inFront && ((Math.abs(head.x) < 1.05 && Math.abs(head.y) < 1.1) || (Math.abs(mid.x) < 1.05 && Math.abs(mid.y) < 1.1));
+    const dist = Math.hypot(p.x - shot.camera[which].pos[0], p.z - shot.camera[which].pos[2]);
+    // which way the character faces relative to the camera
+    const toCam = Math.atan2(shot.camera[which].pos[0] - p.x, shot.camera[which].pos[2] - p.z);
+    let rel = ((toCam - (p.rot || 0)) * 180) / Math.PI;
+    rel = ((rel % 360) + 540) % 360 - 180;
+    const facing = Math.abs(rel) < 35 ? 'facing camera' : Math.abs(rel) > 145 ? 'back to camera' : 'in profile';
+    out.push({ id, name: ch.name, x: head.x, y: head.y, visible, dist, facing, height: Math.abs(head.y - feet.y) });
+  }
+  return out.sort((a, b) => a.dist - b.dist);
+}

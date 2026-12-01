@@ -1,0 +1,364 @@
+// Interactive 3D stage for the shot editor: director view + camera (lens) view, draggable camera keyframes,
+// characters and props, playback of the camera move.
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+import { World, applyKey, textSprite, LABEL_LAYER } from './world.js';
+import { sampleCamera, vfov } from '../film/camera.js';
+
+const COLORS = { start: '#4ade80', end: '#f87171', other: '#8b93a7' };
+
+function camModel(color, scale = 1) {
+  const g = new THREE.Group();
+  const m = new THREE.MeshStandardMaterial({ color, roughness: 0.4, metalness: 0.3, emissive: color, emissiveIntensity: 0.25 });
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.2, 0.34), m);
+  body.position.z = 0.1;
+  const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 0.16, 16), m);
+  lens.rotation.x = Math.PI / 2; lens.position.z = -0.14;
+  const mag = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.05, 20), m);
+  mag.rotation.z = Math.PI / 2; mag.position.set(0, 0.17, 0.08);
+  g.add(body, lens, mag);
+  g.scale.setScalar(scale);
+  return g;
+}
+
+export class Stage {
+  constructor(container, cb = {}) {
+    this.cb = cb;
+    this.container = container;
+    this.renderer = new THREE.WebGLRenderer({ antialias: true });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.autoClear = false;
+    container.appendChild(this.renderer.domElement);
+    this.canvas = this.renderer.domElement;
+    this.canvas.style.display = 'block';
+
+    this.world = new World();
+    this.scene = this.world.scene;
+    this.dirCam = new THREE.PerspectiveCamera(45, 1, 0.05, 800);
+    this.dirCam.position.set(7, 6, 9);
+    this.dirCam.layers.enable(LABEL_LAYER);
+    this.shotCam = new THREE.PerspectiveCamera(40, 16 / 9, 0.05, 500);
+
+    this.orbit = new OrbitControls(this.dirCam, this.canvas);
+    this.orbit.target.set(0, 1, 0);
+    this.orbit.enableDamping = true;
+    this.lensOrbit = new OrbitControls(this.shotCam, this.canvas);
+    this.lensOrbit.enabled = false;
+    this.lensOrbit.rotateSpeed = 0.5;
+    this.lensOrbit.addEventListener('change', () => this._lensDragged());
+    this.lensOrbit.addEventListener('end', () => this._commitCamera(this.editKey));
+
+    this.tc = new TransformControls(this.dirCam, this.canvas);
+    this.tc.setSize(0.8);
+    this.tcHelper = this.tc.getHelper();
+    this.scene.add(this.tcHelper);
+    this.tc.addEventListener('dragging-changed', (e) => { this.orbit.enabled = !e.value; this.dragging = e.value; });
+    this.tc.addEventListener('objectChange', () => this._objectMoved());
+    this.tc.addEventListener('mouseUp', () => this._commitSelection());
+
+    this.gizmos = new THREE.Group();
+    this.scene.add(this.gizmos);
+    this.camGizmo = { start: camModel(COLORS.start), end: camModel(COLORS.end) };
+    this.tgtGizmo = {
+      start: new THREE.Mesh(new THREE.SphereGeometry(0.07, 16, 12), new THREE.MeshBasicMaterial({ color: COLORS.start })),
+      end: new THREE.Mesh(new THREE.SphereGeometry(0.07, 16, 12), new THREE.MeshBasicMaterial({ color: COLORS.end })),
+    };
+    for (const k of ['start', 'end']) {
+      this.camGizmo[k].userData = { kind: 'cam', which: k };
+      this.tgtGizmo[k].userData = { kind: 'tgt', which: k };
+      this.gizmos.add(this.camGizmo[k], this.tgtGizmo[k]);
+    }
+    this.frustum = { start: null, end: null };
+    this.pathLine = null;
+    this.others = new THREE.Group();
+    this.gizmos.add(this.others);
+
+    this.main = 'director';
+    this.editKey = 'start';
+    this.tool = 'move';
+    this.t = 0; this.playing = false; this.scrub = null;
+    this.selection = null;
+    this.data = null;
+
+    this._down = null;
+    this.canvas.addEventListener('pointerdown', (e) => { this._down = { x: e.clientX, y: e.clientY }; });
+    this.canvas.addEventListener('pointerup', (e) => this._click(e));
+    this.ro = new ResizeObserver(() => this._resize());
+    this.ro.observe(container);
+    this._resize();
+    this.clock = new THREE.Clock();
+    this._loop = this._loop.bind(this);
+    this.raf = requestAnimationFrame(this._loop);
+  }
+
+  dispose() {
+    cancelAnimationFrame(this.raf);
+    this.ro.disconnect();
+    this.tc.detach(); this.tc.dispose(); this.orbit.dispose(); this.lensOrbit.dispose();
+    this.renderer.dispose();
+    this.canvas.remove();
+  }
+
+  _resize() {
+    const w = this.container.clientWidth, h = this.container.clientHeight;
+    this.renderer.setSize(w, h, false);
+    this.canvas.style.width = w + 'px'; this.canvas.style.height = h + 'px';
+    this.w = w; this.h = h;
+  }
+
+  // ----- data
+  setData({ scene, layout, characters, look, aspect, shot, otherShots = [] }) {
+    const first = !this.data || this.data.shot.id !== shot.id;
+    this.data = { scene, layout: structuredClone(layout || { characters: {}, props: [] }), characters, look, aspect, shot, cam: structuredClone(shot.camera) };
+    this.world.setEnvironment({ look, intExt: scene.intExt, time: scene.time });
+    this.world.setLayout(this.data.layout, characters);
+    this.canvas.style.filter = look.mono ? 'grayscale(1) contrast(1.15)' : '';
+    this._buildOthers(otherShots);
+    this._updateGizmos();
+    if (this.selection) this._reattach();
+    if (first) this.frameDirector();
+  }
+
+  frameDirector() {
+    const c = this.data.cam.start;
+    const t = new THREE.Vector3(...c.target);
+    const p = new THREE.Vector3(...c.pos);
+    const dir = p.clone().sub(t).setY(0).normalize();
+    if (dir.lengthSq() < 0.01) dir.set(0, 0, 1);
+    const side = new THREE.Vector3(dir.z, 0, -dir.x);
+    const span = Math.max(4, p.distanceTo(t) * 1.4);
+    this.orbit.target.copy(t.clone().lerp(p, 0.4)).setY(0.8);
+    this.dirCam.position.copy(this.orbit.target).add(dir.multiplyScalar(span * 0.9)).add(side.multiplyScalar(span * 0.9)).add(new THREE.Vector3(0, span * 0.8, 0));
+    this.orbit.update();
+  }
+
+  _buildOthers(otherShots) {
+    this.others.clear();
+    for (const s of otherShots) {
+      const g = camModel(COLORS.other, 0.8);
+      const tmp = new THREE.PerspectiveCamera();
+      applyKey(tmp, s.camera.start, 1);
+      g.position.copy(tmp.position); g.quaternion.copy(tmp.quaternion);
+      g.userData = { kind: 'othershot', id: s.id };
+      g.traverse((o) => (o.userData = o.userData.kind ? o.userData : { kind: 'othershot', id: s.id }));
+      const label = textSprite(s.number || '', '#cbd5e1');
+      label.position.set(0, 0.32, 0); label.scale.multiplyScalar(0.7);
+      g.add(label);
+      this.others.add(g);
+    }
+  }
+
+  _frustumLines(key, color) {
+    const d = Math.max(0.3, new THREE.Vector3(...key.pos).distanceTo(new THREE.Vector3(...key.target)));
+    const hh = d * Math.tan(vfov(key.lens) / 2), hw = hh * this.data.aspect;
+    const c = [[-hw, -hh, -d], [hw, -hh, -d], [hw, hh, -d], [-hw, hh, -d]];
+    const pts = [];
+    for (const p of c) pts.push(0, 0, 0, ...p);
+    for (let i = 0; i < 4; i++) pts.push(...c[i], ...c[(i + 1) % 4]);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    const l = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.75 }));
+    return l;
+  }
+
+  _updateGizmos() {
+    const cam = this.data.cam;
+    const moving = JSON.stringify(cam.start) !== JSON.stringify(cam.end);
+    for (const k of ['start', 'end']) {
+      const key = cam[k];
+      const g = this.camGizmo[k];
+      const tmp = new THREE.PerspectiveCamera();
+      applyKey(tmp, key, this.data.aspect);
+      if (!(this.dragging && this.selection?.kind === 'cam' && this.selection.which === k)) g.position.copy(tmp.position);
+      g.quaternion.copy(tmp.quaternion);
+      if (this.frustum[k]) { this.gizmos.remove(this.frustum[k]); this.frustum[k].geometry.dispose(); }
+      this.frustum[k] = this._frustumLines(key, COLORS[k]);
+      this.frustum[k].position.copy(tmp.position); this.frustum[k].quaternion.copy(tmp.quaternion);
+      this.gizmos.add(this.frustum[k]);
+      if (!(this.dragging && this.selection?.kind === 'tgt' && this.selection.which === k)) this.tgtGizmo[k].position.set(...key.target);
+      const vis = k === 'start' || moving;
+      g.visible = this.tgtGizmo[k].visible = this.frustum[k].visible = vis;
+    }
+    if (this.pathLine) { this.gizmos.remove(this.pathLine); this.pathLine.geometry.dispose(); }
+    const pts = [];
+    for (let i = 0; i <= 30; i++) { const s = sampleCamera({ ...cam, handheld: 0 }, i / 30); pts.push(new THREE.Vector3(...s.pos)); }
+    this.pathLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineDashedMaterial({ color: '#fbbf24', dashSize: 0.15, gapSize: 0.08 }));
+    this.pathLine.computeLineDistances();
+    this.pathLine.visible = moving;
+    this.gizmos.add(this.pathLine);
+  }
+
+  // ----- modes
+  setMain(m) {
+    this.main = m;
+    this.lensOrbit.enabled = m === 'camera';
+    this.orbit.enabled = m === 'director';
+    this.tc.enabled = m === 'director';
+    if (m === 'camera') { this.pause(); this.scrub = null; this._syncLensOrbit(); }
+  }
+  setEditKey(k) { this.editKey = k; this.scrub = null; if (this.main === 'camera') this._syncLensOrbit(); }
+  setTool(t) { this.tool = t; if (this.selection) this._reattach(); }
+  play() { this.playing = true; if (this.t >= 0.999) this.t = 0; this.scrub = null; }
+  pause() { this.playing = false; }
+  setTime(t) { this.t = t; this.scrub = t; this.playing = false; }
+
+  _syncLensOrbit() {
+    const key = this.data.cam[this.editKey];
+    applyKey(this.shotCam, key, this.data.aspect);
+    this.lensOrbit.target.set(...key.target);
+    this.lensOrbit.update();
+  }
+  _lensDragged() {
+    if (this.main !== 'camera' || !this.data) return;
+    const key = this.data.cam[this.editKey];
+    key.pos = this.shotCam.position.toArray().map((n) => +n.toFixed(3));
+    key.target = this.lensOrbit.target.toArray().map((n) => +n.toFixed(3));
+    this._updateGizmos();
+  }
+
+  // ----- selection & dragging
+  select(sel) {
+    this.selection = sel;
+    this._reattach();
+    this.cb.onSelect?.(sel);
+  }
+  _objFor(sel) {
+    if (!sel) return null;
+    if (sel.kind === 'cam') return this.camGizmo[sel.which];
+    if (sel.kind === 'tgt') return this.tgtGizmo[sel.which];
+    if (sel.kind === 'character') return this.world.chars.get(sel.id);
+    if (sel.kind === 'prop') return this.world.props.get(sel.id);
+    return null;
+  }
+  _reattach() {
+    const obj = this._objFor(this.selection);
+    if (!obj) { this.tc.detach(); return; }
+    this.tc.attach(obj);
+    const rot = this.tool === 'rotate' && (this.selection.kind === 'character' || this.selection.kind === 'prop');
+    this.tc.setMode(rot ? 'rotate' : 'translate');
+    const flatKinds = ['character', 'prop'].includes(this.selection.kind);
+    this.tc.showX = rot ? false : true;
+    this.tc.showZ = rot ? false : true;
+    this.tc.showY = rot ? true : !flatKinds;
+  }
+  _click(e) {
+    if (!this._down || Math.hypot(e.clientX - this._down.x, e.clientY - this._down.y) > 4) return;
+    if (this.dragging) return;
+    const r = this.canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    // click on inset swaps views
+    const ins = this._insetRect();
+    if (x > ins.x && x < ins.x + ins.w && (this.h - y) > ins.y && (this.h - y) < ins.y + ins.h) { this.cb.onSwap?.(); return; }
+    if (this.main !== 'director') return;
+    const ray = new THREE.Raycaster();
+    ray.layers.enableAll();
+    ray.setFromCamera(new THREE.Vector2((x / this.w) * 2 - 1, -(y / this.h) * 2 + 1), this.dirCam);
+    const targets = [...this.world.chars.values(), ...this.world.props.values(), this.camGizmo.start, this.camGizmo.end, this.tgtGizmo.start, this.tgtGizmo.end, this.others];
+    const hits = ray.intersectObjects(targets, true).filter((h) => h.object.visible && h.object.type !== 'Sprite');
+    for (const h of hits) {
+      let o = h.object;
+      while (o && !o.userData?.kind) o = o.parent;
+      if (!o || !o.visible) continue;
+      const u = o.userData;
+      if (u.kind === 'othershot') { this.cb.onPickShot?.(u.id); return; }
+      if (u.kind === 'cam' || u.kind === 'tgt') { this.select({ kind: u.kind, which: u.which }); this.cb.onEditKey?.(u.which); return; }
+      this.select({ kind: u.kind, id: u.id });
+      return;
+    }
+    this.select(null);
+  }
+  _objectMoved() {
+    const s = this.selection; if (!s || !this.data) return;
+    const obj = this._objFor(s);
+    const r3 = (v) => v.toArray().map((n) => +n.toFixed(3));
+    if (s.kind === 'cam') {
+      const key = this.data.cam[s.which];
+      const delta = obj.position.clone().sub(new THREE.Vector3(...key.pos));
+      key.pos = r3(obj.position);
+      if (this.cb.moveTargetWithCamera?.()) key.target = r3(new THREE.Vector3(...key.target).add(delta));
+      this._updateGizmos();
+    } else if (s.kind === 'tgt') {
+      this.data.cam[s.which].target = r3(obj.position);
+      this._updateGizmos();
+    } else if (s.kind === 'character') {
+      obj.position.y = 0;
+      this.data.layout.characters[s.id] = { x: +obj.position.x.toFixed(3), z: +obj.position.z.toFixed(3), rot: +obj.rotation.y.toFixed(4) };
+    } else if (s.kind === 'prop') {
+      obj.position.y = 0;
+      const p = this.data.layout.props.find((p) => p.id === s.id);
+      if (p) Object.assign(p, { x: +obj.position.x.toFixed(3), z: +obj.position.z.toFixed(3), rot: +obj.rotation.y.toFixed(4) });
+    }
+  }
+  _commitSelection() {
+    const s = this.selection; if (!s) return;
+    if (s.kind === 'cam' || s.kind === 'tgt') this._commitCamera(s.which);
+    else this.cb.onLayoutChange?.(structuredClone(this.data.layout));
+  }
+  _commitCamera(which) { this.cb.onCameraChange?.(which, structuredClone(this.data.cam[which])); }
+
+  // ----- rendering
+  _insetRect() {
+    const w = Math.round(this.w * 0.3);
+    const otherAspect = this.main === 'director' ? this.data?.aspect || 16 / 9 : 16 / 10;
+    const h = Math.round(w / otherAspect);
+    return { x: this.w - w - 12, y: 12, w, h };
+  }
+  _fit(rect, aspect) {
+    let w = rect.w, h = w / aspect;
+    if (h > rect.h) { h = rect.h; w = h * aspect; }
+    return { x: rect.x + (rect.w - w) / 2, y: rect.y + (rect.h - h) / 2, w, h };
+  }
+  _renderView(which, rect, clearColor) {
+    const r = this.renderer;
+    r.setViewport(rect.x, rect.y, rect.w, rect.h);
+    r.setScissor(rect.x, rect.y, rect.w, rect.h);
+    r.setScissorTest(true);
+    if (which === 'director') {
+      this.dirCam.aspect = rect.w / rect.h; this.dirCam.updateProjectionMatrix();
+      this.gizmos.visible = true; this.tcHelper.visible = this.main === 'director' && !!this.tc.object;
+      r.setClearColor(clearColor); r.clear();
+      r.render(this.scene, this.dirCam);
+    } else {
+      this.gizmos.visible = false; this.tcHelper.visible = false;
+      r.setClearColor('#000000'); r.clear();
+      const fr = this._fit(rect, this.data.aspect);
+      r.setViewport(fr.x, fr.y, fr.w, fr.h); r.setScissor(fr.x, fr.y, fr.w, fr.h);
+      r.render(this.scene, this.shotCam);
+    }
+  }
+  _loop() {
+    this.raf = requestAnimationFrame(this._loop);
+    if (!this.data || !this.w) return;
+    const dt = this.clock.getDelta();
+    const cam = this.data.cam;
+    const dur = Math.max(1, this.data.shot.duration || 5);
+    if (this.playing) {
+      this.t += dt / dur;
+      if (this.t >= 1) { this.t = 1; this.playing = false; this.cb.onEnded?.(); }
+      this.cb.onTime?.(this.t);
+    }
+    let key;
+    if (this.playing || this.scrub !== null) key = sampleCamera(cam, this.t);
+    else key = cam[this.editKey];
+    if (!(this.main === 'camera' && !this.playing && this.scrub === null)) applyKey(this.shotCam, key, this.data.aspect);
+    else { applyKey(this.shotCam, key, this.data.aspect); }
+    if (this.orbit.enabled) this.orbit.update();
+
+    const full = { x: 0, y: 0, w: this.w, h: this.h };
+    const ins = this._insetRect();
+    this.renderer.setScissorTest(false);
+    this.renderer.setClearColor('#07080c'); this.renderer.clear();
+    if (this.main === 'director') {
+      this._renderView('director', full, '#0b0d12');
+      this._renderView('camera', ins, '#000');
+    } else {
+      this._renderView('camera', full, '#000');
+      this._renderView('director', ins, '#0b0d12');
+    }
+  }
+}
