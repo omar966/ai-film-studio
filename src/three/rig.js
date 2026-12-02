@@ -71,9 +71,9 @@ export function gaitDirs(kind, phase) {
 }
 
 // ---------- built-in mannequin (FK joints named like our rig slots)
-export function buildMannequin(typeId, color = '#f97362') {
+export function buildMannequin(typeId, color = '#f97362', height) {
   const b = bodyType(typeId);
-  const H = b.height, s = H / 1.78;
+  const H = height || b.height, s = H / 1.78;
   const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.55, metalness: 0.05 });
   const dark = new THREE.MeshStandardMaterial({ color: new THREE.Color(color).multiplyScalar(0.55), roughness: 0.7 });
   const root = new THREE.Group();

@@ -7,7 +7,7 @@ import { preload, modelIdsFor } from './models.js';
 import { poseById } from './rig.js';
 import { layoutAt } from '../film/anim.js';
 import { sampleCamera } from '../film/camera.js';
-import { sceneLighting } from './lighting.js';
+import { sceneLighting, locationSet, heightsOf } from './lighting.js';
 
 let renderer = null, world = null, cam = null, gray = null;
 function init() {
@@ -84,7 +84,7 @@ export function shotFrameArgs(project, shot, which = 'start', width = 384, overr
     scene, layout: project.layouts[shot.sceneId] && { ...layoutAt(project.layouts[shot.sceneId], shot, t), lighting: sceneLighting(project, shot.sceneId) }, characters: project.bible.characters,
     look: lookById(project.direction.look), aspect: aspectValue(project.direction.aspect),
     key: typeof which === 'number' ? sampleCamera({ ...camState, handheld: 0 }, which) : camState[which] || camState.start, width,
-    set: project.bible.locations.find((l) => l.id === scene?.locationId)?.setModel || null,
+    set: locationSet(project, shot.sceneId),
   };
 }
 
@@ -115,7 +115,8 @@ export function analyzeFrame(project, shot, which = 'start') {
     if (!ch) continue;
     const pp = typeof p.pose === 'object' ? p.pose.ground : p.pose;
     const hy = pp === 'lie' ? 0.2 : ['sit', 'kneel', 'crouch'].includes(pp) ? 1.1 : pp === 'sit-floor' ? 0.8 : 1.6;
-    const head = new THREE.Vector3(p.x, hy, p.z).project(c);
+    const hk = (heightsOf(project)[id] || 1.75) / 1.75;
+    const head = new THREE.Vector3(p.x, hy * hk, p.z).project(c);
     const feet = new THREE.Vector3(p.x, 0.05, p.z).project(c);
     const mid = new THREE.Vector3(p.x, 1.1, p.z).project(c);
     const inFront = head.z < 1 && head.z > -1;

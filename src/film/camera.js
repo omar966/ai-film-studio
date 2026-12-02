@@ -46,7 +46,7 @@ function subjectsOf(shot, layout) {
 }
 
 // Compute camera start/end from the shot's film language.
-export function computeCamera(shot, layout, aspect = 16 / 9) {
+export function computeCamera(shot, layout, aspect = 16 / 9, heights = {}) {
   const size = SHOT_SIZES.find((s) => s.id === shot.size) || SHOT_SIZES[4];
   const lens = shot.lens || 35;
   const subs = subjectsOf(shot, layout);
@@ -70,6 +70,15 @@ export function computeCamera(shot, layout, aspect = 16 / 9) {
       targetY = Math.min(Math.max(targetY, 1.0), 1.35);
     }
   }
+  if (subs.length && size.id !== 'INS') {
+    // scale eye-line framing to the characters' real heights (a child's close-up sits lower)
+    const k = subs.reduce((n, s) => n + (heights[String(s.id).split('@')[0]] || 1.75), 0) / subs.length / 1.75;
+    targetY *= k; frameH *= Math.max(0.6, Math.min(1.25, k)) ** (['CU', 'ECU', 'MCU', 'MS'].includes(size.id) ? 1 : 0.5);
+    const pose = subs[0].pose && typeof subs[0].pose === 'object' ? subs[0].pose.ground : subs[0].pose;
+    if (['sit', 'kneel', 'crouch'].includes(pose)) targetY *= 0.7;
+    else if (pose === 'sit-floor') targetY *= 0.5;
+    else if (pose === 'lie') targetY = 0.35;
+  }
   if (size.id === 'INS') { targetY = 0.8; }
 
   const target = v(center[0], targetY, center[2]);
@@ -77,7 +86,7 @@ export function computeCamera(shot, layout, aspect = 16 / 9) {
   const yawOffset = subs.length === 1 && allChars.length > 1 ? 20 * DEG : subs.length === 1 ? 12 * DEG : 0;
   let dir = rotY(facing, yawOffset);
   let pos, roll = 0, tgt = target;
-  const camEye = ['MCU', 'CU', 'ECU', 'INS'].includes(size.id) ? targetY : Math.max(targetY, 1.55);
+  const camEye = ['MCU', 'CU', 'ECU', 'INS'].includes(size.id) ? targetY : Math.max(targetY, 1.55 * Math.min(1, targetY / 1.0));
 
   switch (shot.angle) {
     case 'low': pos = add(target, add(mul(dir, dist * 0.94), v(0, 0.35 - targetY, 0))); break;

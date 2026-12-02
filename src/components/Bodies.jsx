@@ -19,7 +19,7 @@ export function BodyPreview({ character, model, pose = 'stand', width = 200, siz
   const project = useStore((s) => s.project);
   const c = { ...character, model: model || characterModel(character) };
   const layout = { characters: { [c.id]: { x: 0, z: 0, rot: 0.4, pose } }, props: [] };
-  const cam = computeCamera({ size: pose === 'lie' ? 'WS' : size, angle: pose === 'lie' ? 'high' : 'eye', lens: 35, movement: 'static', subjects: [c.id] }, layout, aspect);
+  const cam = computeCamera({ size: pose === 'lie' ? 'WS' : size, angle: pose === 'lie' ? 'high' : 'eye', lens: 35, movement: 'static', subjects: [c.id] }, layout, aspect, { [c.id]: c.model?.height || bodyType(c.model?.body).height });
   const url = useFrame({ scene: STUDIO, layout, characters: [c], look: lookById(project.direction.look), aspect, key: cam.start, width });
   return url ? <img src={url} alt="" style={{ width: '100%', height: '100%', aspectRatio: String(aspect), objectFit: 'cover', display: 'block' }} /> : <div className="svgw"><div className="spin" /></div>;
 }

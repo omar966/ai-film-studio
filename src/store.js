@@ -58,6 +58,7 @@ export const useStore = create((set, get) => ({
   jobs: [],
   toasts: [],
   library: [],
+  chats: {},           // scene assistant conversations (per scene, this session only)
   loadLibrary: async () => { const library = await refreshLibrary(); set({ library: [...library] }); return library; },
 
   setView: (view) => set({ view }),

@@ -109,6 +109,12 @@ AI engines that can look at images: Claude Code, Codex (ChatGPT) and Gemini CLI.
 - **Timeline:** Picture, Dialogue and Music tracks with thumbnails and waveforms. Drag shots to reorder them, drag a shot's edges to trim the start or extend the end, and drag lines to re-time speech. The inspector sets a line's text (regenerate after editing), volume and speed, and a music clip's volume, fades and position. Space plays the cut with sound.
 - **Export:** *Export video* renders the cut with the mixed sound (MP4 with AAC, or Opus where AAC is unavailable). *Export audio* saves the mix as WAV.
 
+## Sets, sizes and the scene assistant
+
+- **Location sets from photos:** add photos to a location and the AI builds its 3D set: real room size, walls, doors, windows and furniture in place. This also runs automatically before shots are planned, blocked or directed, so every scene plays out in a space that matches your references. Fine-tune it in the **set editor**: a floor plan with draggable pieces, room dimensions and a live 3D preview.
+- **Cast lineup:** an interactive 3D lineup of the whole cast against a height ruler, with a door, chair and car for scale. Set each character's height and build with sliders, or use **AI estimate sizes** (from descriptions, ages and full-body references). Heights drive the mannequins, framing (a child's close-up sits lower) and the AI's blocking.
+- **Scene assistant (Assistant tab in the 3D editor):** chat with an on-set AI that acts on the scene through tools, like an MCP server built into the app. It can move and pose characters, set keyframes, frame and key the camera, add and move props, and set environments, lighting setups and individual lights. It sees the full scene state, reports each action, and anything it does can be undone.
+
 ## Shortcuts
 `Ctrl+S` save · `Ctrl+Z` / `Ctrl+Y` undo / redo · in the 3D editor: `Space` play, `G` move, `R` rotate, `C` swap views, `Alt+←/→` previous / next shot, `Del` delete prop, `Esc` close.
 

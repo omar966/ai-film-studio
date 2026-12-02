@@ -7,6 +7,16 @@ import { api } from '../api.js';
 
 let rectInit = false;
 
+// Everything a scene's location contributes to the 3D world: an uploaded/generated set model, room size and set dressing.
+export const locationSet = (project, sceneId) => {
+  const sc = project.scenes.find((s) => s.id === sceneId);
+  const loc = project.bible.locations.find((l) => l.id === sc?.locationId);
+  if (!loc) return null;
+  const st = loc.set || {};
+  if (!loc.setModel && !st.props?.length && !st.w) return null;
+  return { ...(loc.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3.2 } : undefined, props: st.props || [] };
+};
+export const heightsOf = (project) => Object.fromEntries(project.bible.characters.map((c) => [c.id, c.model?.height || ({ man: 1.78, woman: 1.66, tall: 1.95, heavy: 1.76, athletic: 1.82, elderly: 1.68, teen: 1.6, child: 1.2 })[c.model?.body || 'man'] || 1.75]));
 export const sceneLighting = (project, sceneId) => project.layouts[sceneId]?.lighting || { env: { preset: project.direction.envPreset || 'look' }, lookLights: 1, lights: [] };
 
 // Procedural equirectangular environments (no downloads needed). Each draws sky, ground and light sources.

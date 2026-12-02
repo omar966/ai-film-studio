@@ -164,4 +164,6 @@ export const PROP_TYPES = [
   { id: 'table', label: 'Table' }, { id: 'chair', label: 'Chair' }, { id: 'sofa', label: 'Sofa' }, { id: 'bed', label: 'Bed' },
   { id: 'door', label: 'Door' }, { id: 'window', label: 'Window' }, { id: 'wall', label: 'Wall' }, { id: 'box', label: 'Box' },
   { id: 'car', label: 'Car' }, { id: 'tree', label: 'Tree' }, { id: 'lamp', label: 'Lamp' }, { id: 'pillar', label: 'Pillar' },
+  { id: 'counter', label: 'Counter' }, { id: 'shelf', label: 'Shelf' }, { id: 'desk', label: 'Desk' }, { id: 'bench', label: 'Bench' },
+  { id: 'stairs', label: 'Stairs' }, { id: 'fence', label: 'Fence' }, { id: 'railing', label: 'Railing' }, { id: 'rock', label: 'Rock' }, { id: 'tv', label: 'Screen / TV' },
 ];

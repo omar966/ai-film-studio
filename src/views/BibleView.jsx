@@ -10,9 +10,23 @@ import { recomputeRefSlots, refSlotsFor } from '../film/breakdown.js';
 import { uid } from '../script/parse.js';
 import { titleCase } from '../export/promptBuilder.js';
 import { BodySection, SetSection } from '../components/Bodies.jsx';
+import { CastLineup } from '../components/CastLineup.jsx';
+import { SetEditor, SetPreview } from '../components/SetEditor.jsx';
+import { aiBuildSet } from '../ai/tasks.js';
 import { useEffect } from 'react';
 
 const LIST = { character: 'characters', location: 'locations', costume: 'costumes' };
+
+// Photos added to a location -> (re)build its 3D set shortly after, so scenes are blocked in a place that matches.
+const setTimers = {};
+function scheduleSetBuild(id, name) {
+  clearTimeout(setTimers[id]);
+  setTimers[id] = setTimeout(async () => {
+    const { toast } = useStore.getState();
+    toast(`Building the 3D set for ${titleCase(name)} from its photos...`, 'info');
+    try { const n = await aiBuildSet(id); toast(n ? `Set for ${titleCase(name)}: ${n}` : `Set ready for ${titleCase(name)}`, 'good'); } catch (e) { toast(e.message, 'error'); }
+  }, 2500);
+}
 
 export function refStats(bible) {
   let need = 0, have = 0;
@@ -33,6 +47,7 @@ function Slot({ kind, entity, slot }) {
       e.refs = (e.refs || []).filter((r) => r.slot !== slot.id);
       e.refs.push(...prepped);
     });
+    if (kind === 'location' && aiReady()) scheduleSetBuild(entity.id, entity.name);
   };
   const remove = (ev) => {
     ev.stopPropagation();
@@ -115,6 +130,25 @@ function CostumeCard({ co, project }) {
   );
 }
 
+function LocationSet({ l }) {
+  const [open, setOpen] = useState(false);
+  const toast = useStore((s) => s.toast);
+  const [busy, setBusy] = useState(false);
+  const build = async () => { setBusy(true); try { const n = await aiBuildSet(l.id); toast(n || `Set built for ${titleCase(l.name)}`, 'good'); } catch (e) { toast(e.message, 'error'); } setBusy(false); };
+  return (
+    <div className="col" style={{ gap: 6 }}>
+      <div className="row small"><span className="muted grow">3D set (blocked from the photos)</span>
+        {l.set ? <span className="tag good">{l.set.props?.length || 0} pieces{l.set.w ? ` · ${l.set.w}x${l.set.d} m` : ''}</span> : <span className="tag">not built</span>}</div>
+      {l.set && <div style={{ cursor: 'pointer' }} onClick={() => setOpen(true)}><SetPreview location={l} width={360} /></div>}
+      <div className="row">
+        <Btn sm icon="map" onClick={() => setOpen(true)}>{l.set ? 'Edit set' : 'Set editor'}</Btn>
+        <Btn sm kind="ai" icon="sparkle" disabled={busy || !aiReady()} onClick={build}>{busy ? 'Building...' : l.set ? 'Rebuild from photos' : 'Build from photos'}</Btn>
+      </div>
+      {open && <SetEditor location={l} onClose={() => setOpen(false)} />}
+    </div>
+  );
+}
+
 function LocationCard({ l, project }) {
   const set = (k, v) => update((d) => { const e = d.bible.locations.find((x) => x.id === l.id); e[k] = v; });
   const scenes = project.scenes.filter((s) => s.locationId === l.id);
@@ -129,6 +163,7 @@ function LocationCard({ l, project }) {
       <div className="small dim">{scenes.length} scenes: {scenes.map((s) => s.number).join(', ') || '-'}</div>
       <textarea className="inp" rows={3} value={l.description || ''} onChange={(e) => set('description', e.target.value)} placeholder="Architecture, materials, set dressing, atmosphere" />
       <RefSlots kind="location" entity={l} />
+      <LocationSet l={l} />
       <SetSection location={l} />
     </div>
   );
@@ -193,6 +228,7 @@ export default function BibleView() {
             <div className="grow" />
             <Btn icon="plus" onClick={add}>Add {tab.slice(0, -1)}</Btn>
           </div>
+          {tab === 'characters' && <CastLineup />}
           <div className="ents">
             {tab === 'characters' && [...bible.characters].sort((a, b) => ['lead', 'supporting', 'minor', 'extra'].indexOf(a.role) - ['lead', 'supporting', 'minor', 'extra'].indexOf(b.role)).map((c) => <CharacterCard key={c.id} c={c} project={project} />)}
             {tab === 'costumes' && bible.costumes.map((co) => <CostumeCard key={co.id} co={co} project={project} />)}

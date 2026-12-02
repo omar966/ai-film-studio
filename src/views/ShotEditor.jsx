@@ -14,7 +14,8 @@ import { PoseGallery, BodyPreview } from '../components/Bodies.jsx';
 import { Timeline, LightPanel, DirectPanel, setCameraKeyAt, setCharKeyAt } from '../components/EditorPanels.jsx';
 import { Segmented } from '../components/ui.jsx';
 import { AnimaticDialog } from '../components/Animatic.jsx';
-import { sceneLighting } from '../three/lighting.js';
+import { Assistant } from '../components/Assistant.jsx';
+import { sceneLighting, locationSet, heightsOf } from '../three/lighting.js';
 import { aiBlocking } from '../ai/tasks.js';
 import { aiReady } from '../ai/run.js';
 import { tripoGenerate } from '../ai/tripo.js';
@@ -25,9 +26,9 @@ function VariantThumb({ project, shot, variant, label, on, onPick }) {
   const layout = project.layouts[shot.sceneId];
   const aspect = aspectValue(project.direction.aspect);
   const v = { ...shot, ...variant, movement: 'static' };
-  const cam = computeCamera(v, layout || { characters: {} }, aspect);
+  const cam = computeCamera(v, layout || { characters: {} }, aspect, heightsOf(project));
   const scene = project.scenes.find((s) => s.id === shot.sceneId);
-  const set = project.bible.locations.find((l) => l.id === scene?.locationId)?.setModel || null;
+  const set = locationSet(project, shot.sceneId);
   const url = useFrame({ scene, layout: layout && { ...layout, lighting: sceneLighting(project, shot.sceneId) }, characters: project.bible.characters, look: lookById(project.direction.look), aspect, key: cam.start, width: 220, set });
   return (
     <button className={`gi ${on ? 'on' : ''}`} onClick={onPick} title={label}>
@@ -121,7 +122,7 @@ export default function ShotEditor() {
     stage.current.setData({
       scene, layout: project.layouts[shot.sceneId] && { ...project.layouts[shot.sceneId], lighting: sceneLighting(project, shot.sceneId) }, characters: project.bible.characters, look, aspect, shot,
       otherShots: showOthers ? sceneShots.filter((s) => s.id !== shot.id) : [],
-      set: project.bible.locations.find((l) => l.id === scene.locationId)?.setModel || null,
+      set: locationSet(project, shot.sceneId),
     });
   }, [project, shotId, showOthers]);
 
@@ -266,13 +267,14 @@ export default function ShotEditor() {
         </div>
 
         <div className="side2">
-          <Segmented value={tab} onChange={setTab} options={[{ id: 'shot', label: 'Shot' }, { id: 'direct', label: 'Direct' }, { id: 'light', label: 'Light' }]} />
+          <Segmented value={tab} onChange={setTab} options={[{ id: 'chat', label: 'Assistant' }, { id: 'shot', label: 'Shot' }, { id: 'direct', label: 'Direct' }, { id: 'light', label: 'Light' }]} />
           {sel?.kind === 'character' && project.bible.characters.find((c) => c.id === sel.id) && (
             <Section title={`Pose: ${selName}`} right={<Btn sm kind="ghost" icon="close" onClick={() => { setSel(null); stage.current.select(null); }} />}>
               <PoseGallery character={project.bible.characters.find((c) => c.id === sel.id)} pose={layout.characters[sel.id]?.pose || 'stand'} onPick={(p) => setCharPose(sel.id, p)} />
               <p className="small dim" style={{ margin: '6px 0 0' }}>{autoKey || shot.anim?.[sel.id]?.length ? `Sets a pose key at ${(t * shot.duration).toFixed(1)}s.` : 'Applies to the whole scene (turn on Animate to key it instead).'} Poses go into the prompt.</p>
             </Section>
           )}
+          {tab === 'chat' && <Assistant shot={shot} t={t} />}
           {tab === 'direct' && <DirectPanel shot={shot} project={project} />}
           {tab === 'light' && <LightPanel shot={shot} project={project} selected={sel?.kind === 'light' ? sel.id : null} onSelectLight={(id) => stage.current?.select({ kind: 'light', id })} />}
           {tab === 'shot' && <>

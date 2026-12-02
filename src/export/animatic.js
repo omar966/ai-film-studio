@@ -9,7 +9,7 @@ import { sampleCamera } from '../film/camera.js';
 import { layoutAt } from '../film/anim.js';
 import { lookById, aspectValue } from '../film/vocab.js';
 import { titleCase } from './promptBuilder.js';
-import { sceneLighting } from '../three/lighting.js';
+import { sceneLighting, locationSet } from '../three/lighting.js';
 
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
 const tc = (sec, fps) => { const f = Math.floor(sec * fps); const s = Math.floor(f / fps); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}:${String(f % fps).padStart(2, '0')}`; };
@@ -124,7 +124,7 @@ export async function renderAnimatic(project, shots, opts = {}, onProgress, isCa
       const shot = shots[si];
       const scene = project.scenes.find((s) => s.id === shot.sceneId);
       const layout = project.layouts[shot.sceneId] || { characters: {}, props: [] };
-      const set = project.bible.locations.find((l) => l.id === scene?.locationId)?.setModel || null;
+      const set = locationSet(project, shot.sceneId);
       if (opts.cards && (si === 0 || shots[si - 1].sceneId !== shot.sceneId)) {
         drawCard(g, W, H, `Scene ${scene?.number}`, scene?.heading || '');
         for (let f = 0; f < fps; f++) { await push(); time += 1 / fps; }

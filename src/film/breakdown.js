@@ -2,6 +2,7 @@
 import { uid } from '../script/parse.js';
 import { CHARACTER_COLORS, CAMERA_STYLES, COVERAGE, LENS_FEEL, SHOT_SIZES, ANGLES, MOVEMENTS, aspectValue } from './vocab.js';
 import { autoBlocking, computeCamera } from './camera.js';
+import { heightsOf } from '../three/lighting.js';
 
 const norm = (s) => String(s || '').toUpperCase().replace(/\s+/g, ' ').trim();
 
@@ -194,7 +195,7 @@ export function normalizeShot(raw, project, scene, index) {
     costumes: raw.costumes || {},
   };
   const layout = project.layouts[scene.id] || { characters: {} };
-  shot.camera = computeCamera(shot, layout, aspectValue(project.direction.aspect));
+  shot.camera = computeCamera(shot, layout, aspectValue(project.direction.aspect), heightsOf(project));
   return shot;
 }
 

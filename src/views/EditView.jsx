@@ -6,7 +6,7 @@ import { Btn, Empty, Icon, Segmented } from '../components/ui.jsx';
 import { useFrame, shotFrameArgs } from '../three/thumbs.js';
 import { World, applyKey } from '../three/world.js';
 import { preload, modelIdsFor } from '../three/models.js';
-import { sceneLighting } from '../three/lighting.js';
+import { sceneLighting, locationSet } from '../three/lighting.js';
 import { sampleCamera } from '../film/camera.js';
 import { layoutAt } from '../film/anim.js';
 import { lookById, aspectValue } from '../film/vocab.js';
@@ -42,7 +42,7 @@ function Viewer({ project, tl, time }) {
       if (!c) { s.renderer.setClearColor('#000'); s.renderer.clear(); return; }
       const shot = c.shot; const scene = project.scenes.find((x) => x.id === shot.sceneId);
       const layout = project.layouts[shot.sceneId] || { characters: {}, props: [] };
-      const set = project.bible.locations.find((l) => l.id === scene?.locationId)?.setModel || null;
+      const set = locationSet(project, shot.sceneId);
       const t = Math.min(1, (c.in + (time - c.start)) / Math.max(0.01, shot.duration));
       s.world.setEnvironment({ look: lookById(project.direction.look), intExt: scene?.intExt || 'INT', time: scene?.time || 'DAY', set });
       s.world.setLayout(layoutAt(layout, shot, t), project.bible.characters);

@@ -3,7 +3,10 @@ import { runAI } from './run.js';
 import { useStore, update, getProject } from '../store.js';
 import { LOOKS, CAMERA_STYLES, COVERAGE, PACING, LENS_FEEL, TEXTURES, ASPECTS, GENRES, SHOT_SIZES, ANGLES, MOVEMENTS, lookById } from '../film/vocab.js';
 import { POSES } from '../three/rig.js';
-import { ENV_PRESETS, LIGHT_SETUPS, buildSetup } from '../three/lighting.js';
+import { ENV_PRESETS, LIGHT_SETUPS, buildSetup, heightsOf, locationSet } from '../three/lighting.js';
+import { TOOL_DOCS, sceneState, applyTools } from './sceneTools.js';
+import { PROP_TYPES } from '../film/vocab.js';
+import { BODY_TYPES } from '../three/rig.js';
 import { layoutAt, framingLayout } from '../film/anim.js';
 import { computeCamera, describeMove } from '../film/camera.js';
 import { aspectValue } from '../film/vocab.js';
@@ -139,6 +142,7 @@ export function quickShots(sceneId) {
 }
 
 export async function aiShots(sceneId) {
+  await ensureLocationSets([sceneId]);
   const p = getProject();
   const scene = p.scenes.find((s) => s.id === sceneId);
   const lim = platformLimits();
@@ -245,6 +249,7 @@ export async function runSequential(tasks, onError) {
 
 // 6) AI blocking: place characters (with poses) and props for a scene
 export async function aiBlocking(sceneId, library = [], shotId = null) {
+  await ensureLocationSets([sceneId]);
   const p = getProject();
   const images = blockingImages(p, sceneId, shotId);
   const scene = p.scenes.find((s) => s.id === sceneId);
@@ -254,7 +259,7 @@ export async function aiBlocking(sceneId, library = [], shotId = null) {
   const sets = library.filter((m) => m.kind === 'set');
   const prompt = `You are a film director blocking a scene on a 3D set for previsualisation.
 
-Coordinates are metres seen from above: x goes to the right, z comes toward the audience/main camera. ${scene.intExt.startsWith('EXT') ? 'This is an exterior; keep the action within about 10 m of the origin.' : 'This is an interior room 14 m x 14 m centred on the origin (walls at x = -7, x = 7 and z = -7); keep the action inside it.'}
+Coordinates are metres seen from above: x goes to the right, z comes toward the audience/main camera. ${roomText(p, scene)}
 Facing: "facing" is the direction a person or prop faces in degrees, 0 = toward +z (the audience), 90 = toward +x, -90 = toward -x, 180 = toward -z. Instead of a number you may give the NAME of the character they look at.
 
 Characters in this scene:
@@ -307,6 +312,14 @@ ${scene.text}`;
   return r.notes || '';
 }
 
+function roomText(p, scene) {
+  const set = locationSet(p, scene.id);
+  const fixed = (set?.props || []).map((x) => `${x.type} at x=${x.x} z=${x.z}`).join('; ');
+  const room = scene.intExt.startsWith('EXT') ? 'This is an exterior; keep the action within about 10 m of the origin.'
+    : `This is an interior room ${set?.room?.w || 14} m wide x ${set?.room?.d || 14} m deep centred on the origin (walls at x = ±${(set?.room?.w || 14) / 2} and z = -${(set?.room?.d || 14) / 2}); keep the action inside it.`;
+  return `${room}${fixed ? ` The location's built set (fixed, do not add these again): ${fixed}.` : ''}`;
+}
+
 function blockingImages(p, sceneId, shotId) {
   const scene = p.scenes.find((s) => s.id === sceneId);
   const loc = p.bible.locations.find((l) => l.id === scene?.locationId);
@@ -318,6 +331,8 @@ function blockingImages(p, sceneId, shotId) {
 
 // 7) Direct a shot with words: blocking, character animation, camera and lighting from a description
 export async function aiDirectShot(shotId, text, library = []) {
+  const p0 = getProject();
+  await ensureLocationSets([p0.shots.find((s) => s.id === shotId)?.sceneId]);
   const p = getProject();
   const shot = p.shots.find((s) => s.id === shotId);
   const scene = p.scenes.find((s) => s.id === shot.sceneId);
@@ -331,7 +346,7 @@ export async function aiDirectShot(shotId, text, library = []) {
 
 DIRECTOR SAYS: "${text}"
 
-WORLD: metres seen from above; x to the right, y up, z toward the audience. ${scene.intExt.startsWith('EXT') ? 'Exterior, keep action within 10 m of the origin.' : 'Interior room 14 x 14 m centred on the origin (walls at x=-7, x=7, z=-7).'} Average eye height 1.6 m.
+WORLD: metres seen from above; x to the right, y up, z toward the audience. ${roomText(p, scene)} Character heights: ${p.bible.characters.map((c) => `${c.name} ${(heightsOf(p)[c.id] || 1.75).toFixed(2)} m`).join(', ')}.
 Facing in degrees: 0 = toward +z, 90 = toward +x, -90 = toward -x, 180 = toward -z, or the NAME of who they look at.
 Scene ${scene.number}: ${scene.heading}
 ${scene.text.slice(0, 2500)}
@@ -400,7 +415,7 @@ Return ONLY JSON:
       s.movement = describeMove(s.camera);
     } else {
       const f = framingLayout(Lay, s);
-      s.camera = computeCamera(f.shot, f.layout, aspectValue(d.direction.aspect));
+      s.camera = computeCamera(f.shot, f.layout, aspectValue(d.direction.aspect), heightsOf(d));
     }
     // lighting
     if (r.lighting) {
@@ -414,4 +429,103 @@ Return ONLY JSON:
     }
   });
   return r.notes || '';
+}
+
+// 8) Build a location's 3D set from its reference photos (room size, walls, doors, windows, furniture)
+export async function aiBuildSet(locationId) {
+  const p = getProject();
+  const loc = p.bible.locations.find((l) => l.id === locationId);
+  const images = (loc.refs || []).slice(0, 6).map((r) => ({ dataUrl: r.dataUrl, label: `photo of ${loc.name} (${r.slot})` }));
+  const scenes = p.scenes.filter((s) => s.locationId === locationId);
+  const ext = (loc.intExt || scenes[0]?.intExt || 'INT').startsWith('EXT');
+  const prompt = `You are a production designer turning location photos into a simple 3D set for previsualisation.
+${images.length ? 'Study the attached photos of the location carefully: estimate its real size and where the walls, doors, windows and main furniture or features are.' : 'There are no photos; design a plausible set from the description and the scenes.'}
+
+LOCATION: ${loc.name} (${ext ? 'exterior' : 'interior'})${loc.description ? ` - ${loc.description}` : ''}
+SCENES HERE: ${scenes.map((s) => `${s.number}. ${s.heading}: ${s.text.slice(0, 400).replace(/\n+/g, ' ')}`).join('\n') || 'none'}
+
+Coordinates are metres seen from above, origin at the centre of the space. x to the right, z toward the main camera position (the open "fourth wall" side of a room is +z). The back wall is at z = -depth/2, side walls at x = ±width/2.
+Facing in degrees: 0 = facing +z (toward camera), 90 = toward +x, -90 = toward -x, 180 = toward -z. Doors and windows on the back wall face 0; on the left wall (x = -width/2) face 90; on the right wall face -90.
+Prop types available: ${PROP_TYPES.map((x) => x.id).join(', ')}. Use "wall" for interior partitions, "box" for anything else box-like, "pillar" for columns or posts.
+Leave a clear acting area in the middle where the scenes' action happens. Use real-world sizes (a door is 1 m wide; a table seats 4 around ~1.6 x 0.9 m).
+
+Return ONLY JSON:
+{"width": 8, "depth": 6, "height": 2.8, "props": [{"type": "door", "x": -2, "z": -3, "facing": 0}], "description": "one-sentence visual description of the place for prompts", "notes": "how the photos were interpreted"}`;
+  const r = await runAI(prompt, { title: `Build set: ${loc.name}`, json: true, images });
+  update((d) => {
+    const L = d.bible.locations.find((x) => x.id === locationId);
+    const w = Math.max(2, Math.min(60, Number(r.width) || 10)), dd = Math.max(2, Math.min(60, Number(r.depth) || 8));
+    L.set = {
+      w: ext ? 0 : w, d: ext ? 0 : dd, h: Math.max(2, Math.min(12, Number(r.height) || 3)),
+      props: (r.props || []).filter((x) => PROP_TYPES.some((t) => t.id === x.type)).map((x) => ({ id: Math.random().toString(36).slice(2, 9), type: x.type, x: Math.round((Number(x.x) || 0) * 100) / 100, z: Math.round((Number(x.z) || 0) * 100) / 100, rot: +(((Number(x.facing) || 0) * Math.PI) / 180).toFixed(4), scale: 1 })),
+      builtFrom: images.length, notes: r.notes || '',
+    };
+    if (r.description && !L.description) L.description = r.description;
+  });
+  return r.notes || '';
+}
+
+// Build sets for every location that has photos but no set yet (runs before shot planning and blocking)
+export async function ensureLocationSets(sceneIds) {
+  const p = getProject();
+  const locIds = [...new Set(p.scenes.filter((s) => !sceneIds || sceneIds.includes(s.id)).map((s) => s.locationId).filter(Boolean))];
+  for (const id of locIds) {
+    const l = getProject().bible.locations.find((x) => x.id === id);
+    if (l?.refs?.length && !l.set) await aiBuildSet(id);
+  }
+}
+
+// 9) Character sizes: heights and body types from descriptions, ages and reference images
+export async function aiEstimateSizes() {
+  const p = getProject();
+  const chars = p.bible.characters.filter((c) => c.role !== 'extra' || c.description);
+  const images = chars.flatMap((c) => (c.refs || []).filter((r) => r.slot === 'full-body').slice(0, 1).map((r) => ({ dataUrl: r.dataUrl, label: `full body of ${c.name}` }))).slice(0, 6);
+  const prompt = `You are a casting director. Estimate each character's real height in metres and pick the closest body type, so a 3D previsualisation has the right proportions between them.
+Body types: ${BODY_TYPES.map((b) => `${b.id} (${b.label}, about ${b.height} m)`).join(', ')}.
+${images.length ? 'Full-body reference images are attached for some characters.\n' : ''}
+CHARACTERS:
+${chars.map((c) => `- ${c.name}${c.age ? `, ${c.age}` : ''}: ${c.description || 'no description'}`).join('\n')}
+
+SCRIPT EXCERPT:
+${p.scenes.slice(0, 6).map((s) => s.text.slice(0, 600)).join('\n\n')}
+
+Return ONLY JSON: {"characters": [{"name": "NAME", "height": 1.72, "body": "woman", "why": "short reason"}]}`;
+  const r = await runAI(prompt, { title: 'Estimate character sizes', json: true, images });
+  update((d) => {
+    for (const x of r.characters || []) {
+      const c = d.bible.characters.find((y) => y.name.toUpperCase() === String(x.name || '').toUpperCase());
+      if (!c) continue;
+      const h = Math.max(0.5, Math.min(2.6, Number(x.height) || 1.75));
+      if (c.model?.kind === 'file') c.model = { ...c.model, height: h };
+      else c.model = { kind: 'mannequin', body: BODY_TYPES.some((b) => b.id === x.body) ? x.body : c.model?.body || 'man', height: h };
+    }
+  });
+}
+
+// 10) The scene assistant: a conversation that acts on the scene through tools
+export async function assistantTurn(shotId, history, message, tNow = 0) {
+  const p = getProject();
+  const shot = p.shots.find((s) => s.id === shotId);
+  const scene = p.scenes.find((s) => s.id === shot.sceneId);
+  const images = [];
+  if (shot.refImage) images.push({ dataUrl: shot.refImage.dataUrl, label: 'reference frame for this shot' });
+  const prompt = `You are the on-set assistant inside a 3D previsualisation tool: part director, cinematographer and gaffer. You change the scene by calling tools. Be decisive and do what the director asks; ask a short question only if the request is truly ambiguous.
+
+${TOOL_DOCS}
+
+SCENE TEXT:
+${scene.text.slice(0, 2000)}
+
+CURRENT STATE (JSON):
+${JSON.stringify(sceneState(p, shot, tNow))}
+
+CONVERSATION SO FAR:
+${history.slice(-10).map((m) => `${m.role === 'user' ? 'DIRECTOR' : 'ASSISTANT'}: ${m.text}`).join('\n') || '(none)'}
+
+DIRECTOR: ${message}
+
+Reply with ONLY JSON: {"reply": "one or two sentences: what you did, or your question", "tools": [{"tool": "pose", "args": {"name": "NOOR", "pose": "sit"}}]}`;
+  const r = await runAI(prompt, { title: 'Scene assistant', json: true, images });
+  const log = Array.isArray(r.tools) && r.tools.length ? applyTools(shotId, r.tools, tNow) : [];
+  return { reply: String(r.reply || (log.length ? 'Done.' : '')), log };
 }

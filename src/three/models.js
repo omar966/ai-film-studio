@@ -74,4 +74,5 @@ export const modelIdsFor = ({ characters = [], layout, set }) => [
   ...characters.map((c) => c.model?.kind === 'file' && c.model.modelId),
   ...((layout?.props || []).map((p) => p.type === 'model' && p.modelId)),
   set?.modelId,
+  ...((set?.props || []).map((p) => p.type === 'model' && p.modelId)),
 ].filter(Boolean);

@@ -62,7 +62,7 @@ export function makeCharacter(info, pose = 'stand', onAsset) {
       rig = findRig(body);
     } else loadModel(model.modelId).then((r) => r && !r.error && onAsset?.());
   }
-  if (!body) { body = buildMannequin(model.kind === 'mannequin' ? model.body : 'man', color); rig = findRig(body); }
+  if (!body) { body = buildMannequin(model.kind === 'mannequin' ? model.body : 'man', color, model.height); rig = findRig(body); }
   g.add(body);
   g.userData.body = body; g.userData.rig = rig;
   setPose(g, pose);
@@ -113,6 +113,15 @@ export function makeProp(type, palette = ['#888', '#666', '#aaa']) {
     case 'tree': cyl(0.12, 0.18, 2.2, 0, 1.1, 0, new THREE.MeshStandardMaterial({ color: '#5b4330' })); { const f = new THREE.Mesh(new THREE.IcosahedronGeometry(1.3, 1), new THREE.MeshStandardMaterial({ color: '#3f6b3a', flatShading: true })); f.position.y = 3; f.castShadow = true; g.add(f); } break;
     case 'lamp': cyl(0.02, 0.02, 1.5, 0, 0.75, 0, m2); cyl(0.2, 0.15, 0.05, 0, 0.02, 0, m2); { const b = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 12), new THREE.MeshStandardMaterial({ color: '#fff3c4', emissive: '#ffd27a', emissiveIntensity: 1.5 })); b.position.y = 1.55; g.add(b); } break;
     case 'pillar': cyl(0.3, 0.3, 3.5, 0, 1.75, 0, m2, 20); break;
+    case 'counter': box(2.4, 0.9, 0.65, 0, 0.45, 0, m2); box(2.45, 0.05, 0.7, 0, 0.92, 0); break;
+    case 'shelf': box(1.2, 2, 0.35, 0, 1, 0, m2); for (const y of [0.45, 0.95, 1.45]) box(1.15, 0.03, 0.33, 0, y, 0.01); break;
+    case 'desk': box(1.4, 0.05, 0.7, 0, 0.74, 0); box(0.05, 0.72, 0.65, -0.65, 0.36, 0, m2); box(0.05, 0.72, 0.65, 0.65, 0.36, 0, m2); break;
+    case 'bench': box(1.8, 0.06, 0.4, 0, 0.45, 0); box(0.08, 0.42, 0.35, -0.8, 0.21, 0, m2); box(0.08, 0.42, 0.35, 0.8, 0.21, 0, m2); break;
+    case 'stairs': for (let i = 0; i < 8; i++) box(1.2, 0.18, 0.28, 0, 0.09 + i * 0.18, -i * 0.28, m2); break;
+    case 'fence': for (let i = -2; i <= 2; i++) box(0.08, 1.1, 0.08, i * 0.75, 0.55, 0, m2); box(3.1, 0.08, 0.05, 0, 0.9, 0); box(3.1, 0.08, 0.05, 0, 0.4, 0); break;
+    case 'rock': { const r = new THREE.Mesh(new THREE.DodecahedronGeometry(0.7, 0), new THREE.MeshStandardMaterial({ color: '#6d6a63', flatShading: true })); r.scale.set(1.3, 0.7, 1); r.position.y = 0.4; r.castShadow = true; g.add(r); } break;
+    case 'tv': box(1.2, 0.7, 0.06, 0, 1.2, 0, new THREE.MeshStandardMaterial({ color: '#111', emissive: '#223', roughness: 0.2 })); break;
+    case 'railing': for (let i = -3; i <= 3; i++) cyl(0.025, 0.025, 1.05, i * 0.5, 0.52, 0, m2, 8); box(3.1, 0.05, 0.06, 0, 1.05, 0, m2); break;
     default: box(0.8, 0.8, 0.8, 0, 0.4, 0);
   }
   return g;
@@ -157,9 +166,11 @@ export class World {
 
   // set + lighting depend on look + interior/exterior + time
   setEnvironment({ look, intExt = 'INT', time = 'DAY', set = null }) {
+    const room = set?.room || { w: 14, d: 14, h: 3.4 };
     const setReady = set?.modelId ? !!getLoaded(set.modelId) : false;
     if (set?.modelId && !setReady) loadModel(set.modelId).then((r) => r && !r.error && this.onAsset?.());
-    const sig = `${look.id}|${intExt}|${time}|${set?.modelId || ''}|${set?.size || ''}|${setReady}`;
+    const propsReady = (set?.props || []).every((p) => p.type !== 'model' || getLoaded(p.modelId));
+    const sig = `${look.id}|${(look.palette || []).join('')}|${intExt}|${time}|${set?.modelId || ''}|${set?.size || ''}|${setReady}|${JSON.stringify(room)}|${JSON.stringify(set?.props || [])}|${propsReady}`;
     if (sig === this.sig) return;
     this.sig = sig;
     const tod = timeOfDay(time);
@@ -196,13 +207,21 @@ export class World {
       const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), groundMat);
       floor.rotation.x = -Math.PI / 2; floor.position.y = -0.01; floor.receiveShadow = true; this.setGroup.add(floor);
     } else {
-      const floor = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), groundMat);
+      const { w: RW, d: RD, h: RH } = room;
+      const floor = new THREE.Mesh(new THREE.PlaneGeometry(RW, RD), groundMat);
       floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; this.setGroup.add(floor);
       const wallMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(look.palette[3] || '#777').lerp(new THREE.Color(look.palette[4] || '#bbb'), 0.5), roughness: 0.9, side: THREE.FrontSide });
-      const wall = (w, x, z, ry) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, 3.4), wallMat); m.position.set(x, 1.7, z); m.rotation.y = ry; m.receiveShadow = true; this.setGroup.add(m); };
-      wall(14, 0, -7, 0); wall(14, -7, 0, Math.PI / 2); wall(14, 7, 0, -Math.PI / 2); wall(14, 0, 7, Math.PI);
-      const grid = new THREE.GridHelper(14, 14, '#000000', '#000000');
+      const wall = (w, x, z, ry) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, RH), wallMat); m.position.set(x, RH / 2, z); m.rotation.y = ry; m.receiveShadow = true; this.setGroup.add(m); };
+      wall(RW, 0, -RD / 2, 0); wall(RD, -RW / 2, 0, Math.PI / 2); wall(RD, RW / 2, 0, -Math.PI / 2); wall(RW, 0, RD / 2, Math.PI);
+      const grid = new THREE.GridHelper(Math.max(RW, RD), Math.round(Math.max(RW, RD)), '#000000', '#000000');
       grid.position.y = 0.004; grid.material.transparent = true; grid.material.opacity = 0.12; this.setGroup.add(grid);
+    }
+    // the location's own set dressing (built from its photos or in the set editor)
+    for (const p of set?.props || []) {
+      let o = p.type === 'model' ? instantiate(p.modelId, { size: p.size || 1.5 }) : makeProp(p.type, look.palette);
+      if (p.type === 'model' && !o) { loadModel(p.modelId).then((r) => r && !r.error && this.onAsset?.()); continue; }
+      o.position.set(p.x, 0, p.z); o.rotation.y = p.rot || 0; if (p.type !== 'model') o.scale.setScalar(p.scale || 1);
+      this.setGroup.add(o);
     }
     if (setReady) {
       const m = instantiate(set.modelId, { size: set.size || 14 });
