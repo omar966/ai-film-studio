@@ -480,7 +480,7 @@ export async function aiEstimateSizes() {
   const p = getProject();
   const chars = p.bible.characters.filter((c) => c.role !== 'extra' || c.description);
   const images = chars.flatMap((c) => (c.refs || []).filter((r) => r.slot === 'full-body').slice(0, 1).map((r) => ({ dataUrl: r.dataUrl, label: `full body of ${c.name}` }))).slice(0, 6);
-  const prompt = `You are a casting director. Estimate each character's real height in metres and pick the closest body type, so a 3D previsualisation has the right proportions between them.
+  const prompt = `You are a casting director. Estimate each character's real height in metres (any value: children, giants, creatures and robots are fine) and pick the closest body type, so a 3D previsualisation has the right proportions between them.
 Body types: ${BODY_TYPES.map((b) => `${b.id} (${b.label}, about ${b.height} m)`).join(', ')}.
 ${images.length ? 'Full-body reference images are attached for some characters.\n' : ''}
 CHARACTERS:
@@ -495,7 +495,7 @@ Return ONLY JSON: {"characters": [{"name": "NAME", "height": 1.72, "body": "woma
     for (const x of r.characters || []) {
       const c = d.bible.characters.find((y) => y.name.toUpperCase() === String(x.name || '').toUpperCase());
       if (!c) continue;
-      const h = Math.max(0.5, Math.min(2.6, Number(x.height) || 1.75));
+      const h = Math.max(0.1, Math.min(200, Number(x.height) || 1.75));
       if (c.model?.kind === 'file') c.model = { ...c.model, height: h };
       else c.model = { kind: 'mannequin', body: BODY_TYPES.some((b) => b.id === x.body) ? x.body : c.model?.body || 'man', height: h };
     }

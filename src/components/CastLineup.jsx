@@ -15,6 +15,25 @@ import { titleCase } from '../export/promptBuilder.js';
 
 const ftIn = (m) => { const i = Math.round(m / 0.0254); return `${Math.floor(i / 12)}'${i % 12}"`; };
 
+// Slider for normal sizes (0.3-3 m). For taller characters its range is fixed while you drag, so it never runs away.
+function HeightSlider({ value, color, onChange }) {
+  const [max, setMax] = useState(() => (value > 3 ? Math.ceil(value * 1.5) : 3));
+  const dragging = useRef(false);
+  useEffect(() => { if (!dragging.current) setMax(value > 3 ? Math.ceil(value * 1.5) : 3); }, [value]);
+  return <input type="range" min="0.3" max={max} step="0.01" value={Math.min(value, max)} style={{ flex: 1, accentColor: color }}
+    onPointerDown={() => { dragging.current = true; }} onPointerUp={() => { dragging.current = false; setMax(value > 3 ? Math.ceil(value * 1.5) : 3); }}
+    onChange={(e) => onChange(Number(e.target.value))} />;
+}
+
+// Type any height (metres). Commits on Enter or when leaving the box, so typing isn't interrupted.
+function HeightBox({ value, onChange }) {
+  const [v, setV] = useState(value.toFixed(2));
+  const [editing, setEditing] = useState(false);
+  useEffect(() => { if (!editing) setV(value.toFixed(2)); }, [value, editing]);
+  const commit = () => { setEditing(false); const n = Number(String(v).replace(',', '.')); if (n > 0.05 && n <= 200) onChange(Math.round(n * 100) / 100); else setV(value.toFixed(2)); };
+  return <input className="inp" style={{ width: 66, padding: '2px 6px', fontFamily: 'var(--mono)' }} value={v} onFocus={() => setEditing(true)} onChange={(e) => setV(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} title="Height in metres: any value, from 0.1 to 200" />;
+}
+
 export function CastLineup() {
   const project = useStore((s) => s.project);
   const toast = useStore((s) => s.toast);
@@ -23,14 +42,15 @@ export function CastLineup() {
   const [busy, setBusy] = useState(false);
   const chars = project.bible.characters.filter((c) => c.role !== 'extra');
   const H = heightsOf(project);
-  const ordered = [...chars].sort((a, b) => (H[b.id] || 0) - (H[a.id] || 0));
+  const ordered = chars; // fixed order so rows never move while you adjust them
+  const tallest = Math.max(1.8, ...chars.map((c) => H[c.id] || 1.75));
 
   useEffect(() => {
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.shadowMap.enabled = true;
     host.current.appendChild(renderer.domElement);
     const world = new World();
-    const cam = new THREE.PerspectiveCamera(30, 2, 0.1, 200);
+    const cam = new THREE.PerspectiveCamera(30, 2, 0.1, 2000);
     const orbit = new OrbitControls(cam, renderer.domElement);
     orbit.enableDamping = true; orbit.maxPolarAngle = Math.PI * 0.55;
     const extra = new THREE.Group(); world.scene.add(extra);
@@ -51,25 +71,29 @@ export function CastLineup() {
     const s = st.current; if (!s) return;
     const build = () => {
       const look = lookById(project.direction.look);
-      s.world.setEnvironment({ look, intExt: 'INT', time: 'DAY', set: { room: { w: 30, d: 12, h: 6 }, props: [] } });
-      const gap = 0.95;
+      s.world.setEnvironment({ look, intExt: 'INT', time: 'DAY', set: { room: { w: Math.max(30, tallest * 8), d: Math.max(12, tallest * 3), h: Math.max(6, tallest * 1.4) }, props: [] } });
+      const gap = Math.max(0.95, tallest * 0.45);
       const layout = { characters: {}, props: [] };
       ordered.forEach((c, i) => { layout.characters[c.id] = { x: (i - (ordered.length - 1) / 2) * gap, z: 0, rot: 0, pose: 'stand' }; });
       s.world.setLayout(layout, project.bible.characters);
       s.extra.clear();
       const half = ((ordered.length - 1) / 2) * gap;
       // height ruler on a back board
-      const board = new THREE.Mesh(new THREE.PlaneGeometry(half * 2 + 4.5, 2.6), new THREE.MeshStandardMaterial({ color: '#20242c', roughness: 1 }));
-      board.position.set(0.6, 1.3, -0.6); s.extra.add(board);
-      for (let y = 0; y <= 2.5 + 1e-6; y += 0.25) {
-        const major = Math.abs(y * 2 - Math.round(y * 2)) < 1e-6;
+      const top = Math.max(2.5, Math.ceil(tallest * 1.12 * 2) / 2);
+      const step = top <= 3 ? 0.25 : top <= 8 ? 0.5 : top <= 20 ? 1 : top <= 50 ? 5 : 10;
+      const majorEvery = step < 0.5 ? 0.5 : step * 2;
+      const gapX = Math.max(0.95, tallest * 0.45);
+      const board = new THREE.Mesh(new THREE.PlaneGeometry(half * 2 + 4.5 + gapX * ordered.length * 0.5, top + 0.1), new THREE.MeshStandardMaterial({ color: '#20242c', roughness: 1 }));
+      board.position.set(0.6, top / 2, -0.6); s.extra.add(board);
+      for (let y = 0; y <= top + 1e-6; y += step) {
+        const major = Math.abs(y / majorEvery - Math.round(y / majorEvery)) < 1e-6;
         const line = new THREE.Mesh(new THREE.PlaneGeometry(half * 2 + 4.5, major ? 0.012 : 0.005), new THREE.MeshBasicMaterial({ color: major ? '#8b93a7' : '#4a5263' }));
         line.position.set(0.6, y, -0.59); s.extra.add(line);
-        if (major) { const t = textSprite(`${y.toFixed(1)} m`, '#cbd5e1'); t.layers.set(0); t.scale.multiplyScalar(0.55); t.position.set(-half - 1.25, y + 0.05, -0.55); s.extra.add(t); }
+        if (major) { const t = textSprite(`${y.toFixed(1)} m`, '#cbd5e1'); t.layers.set(0); t.scale.multiplyScalar(0.55 * Math.max(1, top / 4)); t.position.set(-half - 1.25 * Math.max(1, top / 4), y + 0.05, -0.55); s.extra.add(t); }
       }
       ordered.forEach((c, i) => {
         const h = H[c.id] || 1.75;
-        const t = textSprite(`${titleCase(c.name)}  ${h.toFixed(2)} m · ${ftIn(h)}`, c.color); t.layers.set(0); t.scale.multiplyScalar(0.5);
+        const t = textSprite(`${titleCase(c.name)}  ${h.toFixed(2)} m · ${ftIn(h)}`, c.color); t.layers.set(0); t.scale.multiplyScalar(0.5 * Math.max(1, top / 5));
         t.position.set((i - (ordered.length - 1) / 2) * gap, h + 0.2, 0.1); s.extra.add(t);
       });
       let x = half + 1.2;
@@ -77,9 +101,10 @@ export function CastLineup() {
       if (refs.door) addRef('door', 'Door 2.1 m', 1.0);
       if (refs.chair) addRef('chair', 'Chair', 0.6);
       if (refs.car) { x += 1.3; addRef('car', 'Car', 1.8); }
-      if (!s.framed) {
+      if (!s.framed || Math.abs(Math.log(top / s.framed)) > 0.35) {
         const cx = (half + x - 0.6) / 2 - half / 2;
-        s.cam.position.set(cx, 1.4, Math.max(5, (x + half) * 1.25)); s.orbit.target.set(cx, 0.95, 0); s.orbit.update(); s.framed = true;
+        const dist = Math.max(5, (x + half) * 1.25, top * 2.2);
+        s.cam.position.set(cx, top * 0.55, dist); s.orbit.target.set(cx, top * 0.4, 0); s.orbit.update(); s.framed = top;
       }
     };
     s.build = build; build();
@@ -109,8 +134,9 @@ export function CastLineup() {
                   {m.kind === 'mannequin' && <select className="inp" style={{ width: 110, padding: '2px 6px' }} value={m.body} onChange={(e) => setModel(c, { body: e.target.value, height: m.height || undefined })}>{BODY_TYPES.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}</select>}
                 </div>
                 <div className="row small" style={{ flexWrap: 'nowrap' }}>
-                  <input type="range" min="0.8" max="2.3" step="0.01" value={h} onChange={(e) => setModel(c, { height: Number(e.target.value) })} style={{ flex: 1, accentColor: c.color }} />
-                  <span style={{ width: 92, textAlign: 'right', fontFamily: 'var(--mono)' }}>{h.toFixed(2)} m {ftIn(h)}</span>
+                  <HeightSlider value={h} color={c.color} onChange={(v) => setModel(c, { height: v })} />
+                  <HeightBox value={h} onChange={(v) => setModel(c, { height: v })} />
+                  <span style={{ width: 44, textAlign: 'right', fontFamily: 'var(--mono)' }} className="dim">{ftIn(h)}</span>
                 </div>
               </div>
             );

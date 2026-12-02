@@ -131,7 +131,7 @@ export function BodyPicker({ character, onClose }) {
       {cur.kind === 'file' && (
         <div className="row" style={{ marginTop: 14 }}>
           <span className="small muted">Height</span>
-          <input className="inp" type="number" step="0.01" min="0.3" max="3" style={{ width: 90 }} value={cur.height || 1.75} onChange={(e) => assign({ ...cur, height: Number(e.target.value) || 1.75 })} />
+          <input className="inp" type="number" step="0.01" min="0.1" max="200" style={{ width: 90 }} value={cur.height || 1.75} onChange={(e) => assign({ ...cur, height: Number(e.target.value) || 1.75 })} />
           <span className="small muted">m</span>
           <Btn sm icon="rotate" onClick={() => assign({ ...cur, yaw: ((cur.yaw || 0) + 180) % 360 })}>Model faces the wrong way</Btn>
         </div>
