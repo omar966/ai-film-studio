@@ -37,8 +37,8 @@ export function planRefs(project, shots, profile) {
   const max = profile.limits?.maxImages ?? 4;
   const tagFmt = profile.references?.imageTag || '@Image{n}';
   const base = profile.references?.order || ['character', 'costume', 'location', 'prop'];
-  const order = [...base, ...['character', 'costume', 'location', 'frame', 'style'].filter((k) => !base.includes(k))];
-  const cands = { character: [], costume: [], location: [], prop: [], frame: [], style: [] };
+  const order = ['still', ...base.filter((k) => k !== 'still'), ...['character', 'costume', 'location', 'frame', 'style'].filter((k) => !base.includes(k))];
+  const cands = { still: [], character: [], costume: [], location: [], prop: [], frame: [], style: [] };
   const missing = [];
   const seen = new Set();
   const addCand = (kind, entity, ref, label) => {
@@ -55,6 +55,8 @@ export function planRefs(project, shots, profile) {
       const face = refs.find((r) => r.slot === 'face-front') || refs[0];
       if (face) addCand('character', ch, face, `${titleCase(ch.name)}`);
       else if (ch.role !== 'extra' && !missing.includes(ch.name)) missing.push(ch.name);
+      const sheet = refs.find((r) => r.slot === 'sheet');
+      if (sheet) addCand('character', ch, sheet, `${titleCase(ch.name)} (model sheet: front, side, back)`);
       const body = refs.find((r) => r.slot === 'full-body');
       if (wide && body && body !== face) addCand('character', ch, body, `${titleCase(ch.name)} (full body)`);
       const co = costumeFor(project, cid, shot.sceneId);
@@ -66,6 +68,7 @@ export function planRefs(project, shots, profile) {
     if (loc?.refs?.length) addCand('location', loc, loc.refs.find((r) => r.slot === 'establishing') || loc.refs[0], `the ${titleCase(loc.name)}`);
     else if (loc && !missing.includes(loc.name)) missing.push(loc.name);
   }
+  for (const shot of shots) { const st = (shot.stills || []).find((x) => x.id === shot.selectedStill); if (st) addCand('still', { id: shot.id }, { ...st, slot: 'still' }, shots.length > 1 ? `the first frame of shot ${shot.number}` : 'the first frame: start the video from this exact image'); }
   for (const shot of shots) if (shot.refImage) addCand('frame', { id: shot.id }, shot.refImage, 'the reference frame for the composition and lighting');
   const sendRefs = (project.direction.refs || []).filter((r) => r.send !== false);
   const roleCount = {};

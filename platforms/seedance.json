@@ -8,13 +8,37 @@
   "limits": {
     "minDuration": 4,
     "maxDuration": 15,
-    "durations": [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15],
+    "durations": [
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15
+    ],
     "maxImages": 9,
     "maxVideos": 3,
     "maxAudio": 3,
     "maxPromptChars": 2500,
-    "aspectRatios": ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
-    "resolutions": ["480p", "720p", "1080p"]
+    "aspectRatios": [
+      "16:9",
+      "9:16",
+      "1:1",
+      "4:3",
+      "3:4",
+      "21:9"
+    ],
+    "resolutions": [
+      "480p",
+      "720p",
+      "1080p"
+    ]
   },
   "features": {
     "multiShot": true,
@@ -31,7 +55,12 @@
     "mention": "{name} ({tag})",
     "header": "References: {list}.",
     "listItem": "{tag} is {label}",
-    "order": ["character", "costume", "location", "prop"]
+    "order": [
+      "character",
+      "costume",
+      "location",
+      "prop"
+    ]
   },
   "template": "{{refs_header}}\n{{size}}, {{angle}}, {{lens}}. {{subjects}} {{action}} {{setting}}. {{composition}} {{camera}}. {{lighting}}. {{style}}. {{dialogue}} {{sound}}",
   "multiShot": {
@@ -41,12 +70,25 @@
   },
   "vocab": {
     "size": {
-      "EWS": "extreme wide shot", "WS": "wide shot", "FS": "full shot", "MWS": "medium wide shot",
-      "MS": "medium shot", "MCU": "medium close-up", "CU": "close-up", "ECU": "extreme close-up", "INS": "insert close-up"
+      "EWS": "extreme wide shot",
+      "WS": "wide shot",
+      "FS": "full shot",
+      "MWS": "medium wide shot",
+      "MS": "medium shot",
+      "MCU": "medium close-up",
+      "CU": "close-up",
+      "ECU": "extreme close-up",
+      "INS": "insert close-up"
     },
     "angle": {
-      "eye": "eye-level", "low": "low angle looking up", "high": "high angle looking down", "overhead": "top-down overhead angle",
-      "dutch": "dutch tilted angle", "ots": "over-the-shoulder", "pov": "first-person POV", "aerial": "high aerial angle"
+      "eye": "eye-level",
+      "low": "low angle looking up",
+      "high": "high angle looking down",
+      "overhead": "top-down overhead angle",
+      "dutch": "dutch tilted angle",
+      "ots": "over-the-shoulder",
+      "pov": "first-person POV",
+      "aerial": "high aerial angle"
     },
     "movement": {
       "static": "Static locked-off camera",
@@ -72,5 +114,10 @@
       "drone-flyover": "Drone shot flying forward and rising over the scene"
     }
   },
-  "guide": "# Seedance prompting guide\n\n- Structure each shot as: shot size + angle + lens, then subject, then visible action, then environment, then camera movement, then lighting and style.\n- Describe only what can be seen and heard. Use concrete physical actions, not emotions alone (\"she grips the railing, knuckles white\" rather than \"she is nervous\").\n- Use one main camera movement per shot and say how fast it moves (slowly, smoothly, suddenly).\n- Bind identities with reference tags: write @Image1, @Image2 ... right after the character, costume or location name they show. Keep the same tag for the same reference inside one prompt.\n- Seedance can generate synchronized audio: put spoken lines in double quotes after the speaker's name, and add short ambient sound cues.\n- For several shots in one generation, use timestamped beats such as [0s-4s] Shot 1: ... and keep the total within the maximum duration.\n- Avoid negations (\"no people\"); describe what should be there instead.\n- Keep each shot to roughly 40 to 120 words. Put style keywords at the end."
+  "guide": "# Seedance prompting guide\n\n- Structure each shot as: shot size + angle + lens, then subject, then visible action, then environment, then camera movement, then lighting and style.\n- Describe only what can be seen and heard. Use concrete physical actions, not emotions alone (\"she grips the railing, knuckles white\" rather than \"she is nervous\").\n- Use one main camera movement per shot and say how fast it moves (slowly, smoothly, suddenly).\n- Bind identities with reference tags: write @Image1, @Image2 ... right after the character, costume or location name they show. Keep the same tag for the same reference inside one prompt.\n- Seedance can generate synchronized audio: put spoken lines in double quotes after the speaker's name, and add short ambient sound cues.\n- For several shots in one generation, use timestamped beats such as [0s-4s] Shot 1: ... and keep the total within the maximum duration.\n- Avoid negations (\"no people\"); describe what should be there instead.\n- Keep each shot to roughly 40 to 120 words. Put style keywords at the end.",
+  "pricing": {
+    "perSecond": null,
+    "currency": "USD",
+    "note": "Set the price per second of video from your own plan to see cost estimates. Generations that need retakes multiply this."
+  }
 }

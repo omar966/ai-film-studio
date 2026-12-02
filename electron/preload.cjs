@@ -30,6 +30,12 @@ contextBridge.exposeInMainWorld('api', {
   ttsSpeak: (a) => ipcRenderer.invoke('tts:speak', a),
   elevenVoices: () => ipcRenderer.invoke('eleven:voices'),
   elevenSpeak: (a) => ipcRenderer.invoke('eleven:speak', a),
+  // media generation and speech recognition
+  genImage: (a) => ipcRenderer.invoke('gen:image', a),
+  genVideoCreate: (a) => ipcRenderer.invoke('gen:videoCreate', a),
+  genVideoPoll: (a) => ipcRenderer.invoke('gen:videoPoll', a),
+  genDownload: (a) => ipcRenderer.invoke('gen:download', a),
+  transcribe: (a) => ipcRenderer.invoke('stt:transcribe', a),
   // updates
   getUpdate: () => ipcRenderer.invoke('update:get'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),

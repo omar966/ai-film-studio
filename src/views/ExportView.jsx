@@ -8,6 +8,7 @@ import { aiPolishPrompts, directionSummary, runSequential } from '../ai/tasks.js
 import { aiReady } from '../ai/run.js';
 import { platformAspect } from '../film/vocab.js';
 import { AnimaticDialog } from '../components/Animatic.jsx';
+import { costOf } from '../ai/review.js';
 
 const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
@@ -18,6 +19,7 @@ function Thumb({ project, shotId }) {
 }
 
 function refFileName(project, r) {
+  if (['still', 'frame', 'style'].includes(r.kind)) return `references/${r.kind}-${slug(r.entityId === 'style' ? r.image.name || r.image.slot : project.shots.find((s) => s.id === r.entityId)?.number || r.entityId)}-${slug(r.image.id || r.image.slot)}.jpg`;
   const list = { character: 'characters', costume: 'costumes', location: 'locations' }[r.kind];
   const ent = project.bible[list]?.find((e) => e.id === r.entityId);
   const ext = (r.image.path && r.image.path.split('.').pop().toLowerCase()) || 'jpg';
@@ -145,6 +147,8 @@ export default function ExportView() {
         </div>
         <div className="small dim" style={{ marginTop: 10 }}>
           {items.length} generations · {items.reduce((n, i) => n + i.duration, 0)}s · aspect {aspect}
+          {(() => { const c = costOf(project, profile, project.shots.filter((s) => items.some((it) => it.shotIds.includes(s.id)))); return c ? ` · about ${c.total.toFixed(2)} ${c.currency} per pass (${c.perSecond}/s)` : ' · set a price per second in the platform profile to see cost'; })()}
+          {project.shots.filter((s) => s.selectedStill).length > 0 && ` · ${project.shots.filter((s) => s.selectedStill).length} first-frame stills attached`}
           {warnCount > 0 && <span style={{ color: 'var(--accent)' }}> · {warnCount} with warnings</span>}
         </div>
       </div>

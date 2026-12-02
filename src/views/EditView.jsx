@@ -15,11 +15,27 @@ import { titleCase } from '../export/promptBuilder.js';
 import { buildTimeline, loadAudio, peaks, audioCtx, generateLine, attachAudio, saveAudio, startRecording, fitShotsToDialogue, mixAudio, encodeWav, voiceFor, isStale, lineOffsets, lineDur } from '../audio/audio.js';
 import { renderAnimatic } from '../export/animatic.js';
 import { uid } from '../script/parse.js';
+import { videoUrl } from '../ai/media.js';
 
 const fmt = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 
 // ---------- viewer: renders the previz at the playhead
-function Viewer({ project, tl, time }) {
+function TakeLayer({ clip, time, playing }) {
+  const v = useRef(null);
+  const take = (clip?.shot.takes || []).find((t) => t.id === clip?.shot.selectedTake);
+  const [url, setUrl] = useState(null);
+  useEffect(() => { let a = true; setUrl(null); if (take) videoUrl(take.videoId).then((u) => a && setUrl(u)).catch(() => {}); return () => { a = false; }; }, [take?.videoId]);
+  useEffect(() => {
+    const el = v.current; if (!el || !url) return;
+    const want = clip.in + (time - clip.start);
+    if (Math.abs(el.currentTime - want) > (playing ? 0.3 : 0.02)) el.currentTime = Math.max(0, want);
+    if (playing && el.paused) el.play().catch(() => {}); if (!playing && !el.paused) el.pause();
+  }, [time, playing, url]);
+  if (!take || !url) return null;
+  return <video ref={v} src={url} muted playsInline style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', background: '#000' }} />;
+}
+
+function Viewer({ project, tl, time, playing }) {
   const host = useRef(null);
   const st = useRef(null);
   const aspect = aspectValue(project.direction.aspect);
@@ -58,6 +74,7 @@ function Viewer({ project, tl, time }) {
   return (
     <div style={{ position: 'relative', background: '#000', borderRadius: 10, overflow: 'hidden', aspectRatio: String(aspect), maxHeight: '100%', maxWidth: '100%', height: '100%', margin: '0 auto' }}>
       <div ref={host} style={{ position: 'absolute', inset: 0 }} />
+      <TakeLayer clip={c} time={time} playing={playing} />
       {c && <span className="tag" style={{ position: 'absolute', left: 10, top: 10, background: '#000a', color: 'var(--accent)' }}>{c.shot.number}</span>}
       <span className="tag" style={{ position: 'absolute', right: 10, top: 10, background: '#000a', fontFamily: 'var(--mono)' }}>{fmt(time)}</span>
       {line && <div style={{ position: 'absolute', left: '10%', right: '10%', bottom: 14, textAlign: 'center' }}><span style={{ background: '#000b', padding: '3px 10px', borderRadius: 6, fontSize: 14 }}><b>{titleCase(line.line.speaker)}:</b> {line.line.line}</span></div>}
@@ -320,7 +337,9 @@ export default function EditView() {
     setBusy('video');
     try {
       const { buffer } = await mixAudio(project);
-      const r = await renderAnimatic(project, tl.clips.map((c) => c.shot), { clips: tl.clips.map((c) => ({ shot: c.shot, in: c.in, dur: c.dur })), audio: buffer, height: 720, fps: 24, burnIn: true, subtitles: true }, (f) => setBusy(`video ${Math.round(f * 100)}%`));
+      const takes = {};
+      for (const c of tl.clips) { const t = (c.shot.takes || []).find((x) => x.id === c.shot.selectedTake); if (t) takes[c.shot.id] = await videoUrl(t.videoId); }
+      const r = await renderAnimatic(project, tl.clips.map((c) => c.shot), { clips: tl.clips.map((c) => ({ shot: c.shot, in: c.in, dur: c.dur })), takes, audio: buffer, height: 720, fps: 24, burnIn: true, subtitles: true }, (f) => setBusy(`video ${Math.round(f * 100)}%`));
       const path = await api.saveBinary({ data: new Uint8Array(r.data), defaultName: `${project.name} edit.${r.ext}`, filters: [{ name: 'Video', extensions: [r.ext] }] });
       if (path) toast(`Edit exported${r.audio ? ' with sound' : ' (this computer could not encode audio)'}`, 'good');
     } catch (e) { toast(`Export failed: ${e.message}`, 'error'); }
@@ -355,7 +374,7 @@ export default function EditView() {
         <Btn kind="primary" icon="film" disabled={!!busy} onClick={exportVideo}>{String(busy).startsWith('video') ? `Exporting ${busy.slice(6)}` : 'Export video'}</Btn>
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 340px', gap: 14, padding: '0 20px', minHeight: 0 }}>
-        <div style={{ minHeight: 0, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Viewer project={project} tl={tl} time={time} /></div>
+        <div style={{ minHeight: 0, minWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Viewer project={project} tl={tl} time={time} playing={playing} /></div>
         <div className="card" style={{ overflow: 'auto', padding: 12 }}>
           <Segmented value={side} onChange={setSide} options={[{ id: 'clip', label: 'Clip' }, { id: 'voices', label: 'Voices' }]} />
           <div style={{ marginTop: 12 }}>{side === 'clip' ? <Inspector project={project} sel={sel} tl={tl} time={time} setSel={setSel} /> : <Voices project={project} />}</div>
@@ -383,7 +402,7 @@ export default function EditView() {
               return (
                 <div key={c.shot.id} onPointerDown={(e) => { setSel({ type: 'shot', id: c.shot.id }); setSide('clip'); beginDrag(e, { type: 'shot', id: c.shot.id, kind: 'move' }); }}
                   style={{ position: 'absolute', left, top: 3, width: width - 2, height: rowH.video - 6, background: '#1d2433', border: `1.5px solid ${on ? 'var(--accent)' : over ? 'var(--bad)' : '#34405a'}`, borderRadius: 6, overflow: 'hidden', cursor: 'grab', zIndex: mv ? 5 : 1, opacity: mv ? 0.85 : 1 }} title={`${c.shot.number}: ${c.shot.action}`}>
-                  <div style={{ display: 'flex', height: '100%', pointerEvents: 'none' }}><ShotThumb project={project} shot={c.shot} /></div>
+                  <div style={{ display: 'flex', height: '100%', pointerEvents: 'none' }}>{(c.shot.takes || []).find((t) => t.id === c.shot.selectedTake)?.thumb ? <img src={(c.shot.takes || []).find((t) => t.id === c.shot.selectedTake).thumb} alt="" style={{ height: '100%' }} /> : <ShotThumb project={project} shot={c.shot} />}</div>
                   <span style={{ position: 'absolute', left: 6, bottom: 3, fontSize: 11, fontWeight: 700, background: '#000a', padding: '0 5px', borderRadius: 4, pointerEvents: 'none' }}>{c.shot.number} · {(c.dur + ext - tr).toFixed(1)}s</span>
                   {handle('left', (e) => beginDrag(e, { type: 'shot', id: c.shot.id, kind: 'start' }))}
                   {handle('right', (e) => beginDrag(e, { type: 'shot', id: c.shot.id, kind: 'end' }))}

@@ -45,8 +45,9 @@ npm run dist:linux   # Linux AppImage
 | **3. Story bible** | **AI breakdown** finds characters (with visual descriptions), **costumes per scene** and locations. **Quick breakdown** does the same offline from the script. The app works out **how many reference images each one needs** (lead: 4, supporting: 3, minor: 1, extra: 0, locations: 1 to 3) and shows a readiness meter. Drop images onto the slots. |
 | **4. Shots** | **AI plan** creates a shot list per scene (size, angle, move, lens, duration, subjects, dialogue, sound). **Quick shot list** works offline. Each shot card shows the rendered frame and a top-down plan. Change anything from the card. |
 | **3D editor** | Click a frame to open it. Drag characters, props, the **start (green)** and **end (red)** camera and their look-at points. Switch to **Through the lens** and drag to frame the shot like a camera operator. Press **Play** to watch the move. Choose size, angle and lens from **rendered thumbnails of your actual scene**, and camera moves from animated diagrams. When you drag the camera, the app works out the move name (push in, orbit, crane...) so the prompt follows what you built. The prompt preview updates live. |
-| **5. Edit** | Voice every line (your computer's voices, ElevenLabs, or record your own voice), fit shot lengths to the dialogue, then cut: reorder shots, trim or extend them, re-time and adjust speech, add music with fades. Export the cut as a video with sound, or the mix as WAV. |
-| **6. Export** | Choose the platform, then **Shot by shot** or **Multi-shot** (several shots in one 15 s Seedance generation with timestamps). Use **Instant template** or **AI-written** prompts. Copy one or all, or **Export folder**, which writes `prompts.md / .json / .csv`, a `storyboard.html`, your reference images and a previz frame for every shot. |
+| **5. Storyboard** | All shots as frames (stills, takes or previz) with continuity flags. Drag to reorder, insert a shot with AI anywhere, get AI coverage suggestions, save and restore scene versions, and play the board as a slideshow with the voices. |
+| **6. Edit** | Voice every line (your computer's voices, ElevenLabs, or record your own voice), fit shot lengths to the dialogue, then cut: reorder shots, trim or extend them, re-time and adjust speech, add music with fades. Export the cut as a video with sound, or the mix as WAV. |
+| **7. Export** | Choose the platform, then **Shot by shot** or **Multi-shot** (several shots in one 15 s Seedance generation with timestamps). Use **Instant template** or **AI-written** prompts. Copy one or all, or **Export folder**, which writes `prompts.md / .json / .csv`, a `storyboard.html`, your reference images and a previz frame for every shot. |
 
 Composition goes into the prompt: the app projects your 3D blocking through the lens and writes things like *"Noor frame left, foreground, facing camera; Elias frame right, background, in profile."*
 
@@ -114,6 +115,17 @@ AI engines that can look at images: Claude Code, Codex (ChatGPT) and Gemini CLI.
 - **Location sets from photos:** add photos to a location and the AI builds its 3D set: real room size, walls, doors, windows and furniture in place. This also runs automatically before shots are planned, blocked or directed, so every scene plays out in a space that matches your references. Fine-tune it in the **set editor**: a floor plan with draggable pieces, room dimensions and a live 3D preview.
 - **Cast lineup:** an interactive 3D lineup of the whole cast against a height ruler, with a door, chair and car for scale. Set each character's height and build with sliders, or use **AI estimate sizes** (from descriptions, ages and full-body references). Heights drive the mannequins, framing (a child's close-up sits lower) and the AI's blocking.
 - **Scene assistant (Assistant tab in the 3D editor):** chat with an on-set AI that acts on the scene through tools, like an MCP server built into the app. It can move and pose characters, set keyframes, frame and key the camera, add and move props, and set environments, lighting setups and individual lights. It sees the full scene state, reports each action, and anything it does can be undone.
+
+## From plan to real footage
+
+- **First-frame stills (3D editor → Frames):** an image model paints the shot's first frame from the previz layout plus your character, location and style references. Approve one and it becomes the start frame sent to Seedance (and the first reference in the prompt). You can also use your own image.
+- **Takes:** import generated clips onto a shot (or generate them in-app with Seedance via BytePlus ModelArk), keep several, and mark the best. The Edit cut and its export use the real footage.
+- **Fix this shot:** the AI compares the chosen take with the intended previz frames, lists what went wrong and rewrites the prompt for the next generation.
+- **Model sheets and missing references (Story bible):** generate a front/side/back turnaround per character, and fill any empty reference slot. AI images are labelled as such.
+- **Voice directing:** click **🎙 Talk** in the scene assistant and speak. Speech recognition is offline on Windows, or uses OpenAI or ElevenLabs. Replies can be spoken aloud.
+- **Checks and helpers:** continuity flags (crossing the 180° line, jump-cut risk, subjects out of frame, length limits, missing references), AI coverage suggestions, scene versions, and a cost estimate once you set a price per second in the platform profile.
+
+Keys for Gemini, OpenAI, BytePlus ModelArk and ElevenLabs go in **Settings → Generation** (stored encrypted). Model ids and endpoints there are editable.
 
 ## Shortcuts
 `Ctrl+S` save · `Ctrl+Z` / `Ctrl+Y` undo / redo · in the 3D editor: `Space` play, `G` move, `R` rotate, `C` swap views, `Alt+←/→` previous / next shot, `Del` delete prop, `Esc` close.

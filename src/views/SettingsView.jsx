@@ -6,6 +6,67 @@ import { runAI } from '../ai/run.js';
 import { aiPlatformProfile } from '../ai/tasks.js';
 import { DEFAULT_TRIPO, tripoConfig } from '../ai/tripo.js';
 import { forget } from '../three/models.js';
+import { DEFAULT_MEDIA, mediaSettings } from '../ai/media.js';
+
+function KeyRow({ name, label, url, hint }) {
+  const toast = useStore((s) => s.toast);
+  const [has, setHas] = useState(false); const [v, setV] = useState('');
+  useEffect(() => { api.hasSecret?.(name).then(setHas); }, []);
+  return (
+    <div className="row small" style={{ flexWrap: 'nowrap' }}>
+      <span style={{ width: 150 }}>{label}</span>
+      {has ? <span className="tag good">saved</span> : <span className="tag">no key</span>}
+      <input className="inp" type="password" style={{ maxWidth: 300 }} placeholder={has ? 'Paste to replace' : hint || 'API key'} value={v} onChange={(e) => setV(e.target.value)} />
+      <Btn sm disabled={!v.trim()} onClick={async () => { await api.setSecret(name, v); setV(''); setHas(true); toast(`${label} key saved (encrypted)`, 'good'); }}>Save</Btn>
+      {has && <Btn sm kind="ghost danger" onClick={async () => { await api.setSecret(name, ''); setHas(false); }}>Remove</Btn>}
+      {url && <a href="#" className="small" onClick={(e) => { e.preventDefault(); api.openExternal(url); }}>get a key</a>}
+    </div>
+  );
+}
+
+function Generation() {
+  const settings = useStore((s) => s.settings);
+  const saveSettings = useStore((s) => s.saveSettings);
+  const m = mediaSettings();
+  const set = (k, patch) => saveSettings({ media: { ...(settings.media || {}), [k]: typeof patch === 'object' ? { ...m[k], ...patch } : patch } });
+  if (!api.isDesktop) return <div className="card small">Generation connectors work in the desktop app.</div>;
+  return (
+    <div className="col" style={{ gap: 12 }}>
+      <div className="card small muted">Optional connectors that use your own accounts. Keys are stored encrypted on this computer and only sent to that service. You pay the provider directly.</div>
+      <div className="card col" style={{ gap: 10 }}>
+        <h3 style={{ margin: 0 }}>Images: first-frame stills, model sheets, missing references</h3>
+        <div className="row">
+          <select className="inp" style={{ width: 290 }} value={m.image.provider} onChange={(e) => set('image', { provider: e.target.value, model: '' })}>
+            <option value="gemini">Google Gemini image (best with references)</option><option value="openai">OpenAI gpt-image</option><option value="seedream">Seedream (BytePlus ModelArk)</option>
+          </select>
+          <input className="inp" style={{ width: 260 }} placeholder="Model (leave empty for the default)" value={m.image.model} onChange={(e) => set('image', { model: e.target.value })} />
+        </div>
+        <KeyRow name="gemini" label="Google Gemini" url="https://aistudio.google.com/apikey" />
+        <KeyRow name="openai" label="OpenAI" url="https://platform.openai.com/api-keys" hint="sk-..." />
+      </div>
+      <div className="card col" style={{ gap: 10 }}>
+        <h3 style={{ margin: 0 }}>Video: generate Seedance takes inside the app</h3>
+        <KeyRow name="byteplus" label="BytePlus ModelArk" url="https://console.byteplus.com/ark" />
+        <div className="row small">
+          <span style={{ width: 150 }}>Seedance model id</span><input className="inp" style={{ width: 300 }} value={m.video.model} onChange={(e) => set('video', { model: e.target.value })} />
+          <select className="inp" style={{ width: 100 }} value={m.video.resolution} onChange={(e) => set('video', { resolution: e.target.value })}>{['480p', '720p', '1080p'].map((r) => <option key={r}>{r}</option>)}</select>
+        </div>
+        <div className="row small"><span style={{ width: 150 }}>API base</span><input className="inp" style={{ width: 420 }} value={m.video.base} onChange={(e) => set('video', { base: e.target.value })} /></div>
+        <p className="small dim" style={{ margin: 0 }}>Use the model id your ModelArk console shows for the Seedance version you have access to. The same BytePlus key also powers Seedream images.</p>
+      </div>
+      <div className="card col" style={{ gap: 10 }}>
+        <h3 style={{ margin: 0 }}>Voice directing: speech to text for the scene assistant</h3>
+        <div className="row">
+          <select className="inp" style={{ width: 300 }} value={m.stt.provider} onChange={(e) => set('stt', { provider: e.target.value })}>
+            <option value="windows">Windows speech recognition (free, offline)</option><option value="openai">OpenAI transcription</option><option value="eleven">ElevenLabs Scribe</option>
+          </select>
+          <label className="row small"><input type="checkbox" checked={m.speakReplies} onChange={(e) => set('speakReplies', e.target.checked)} /> Speak the assistant's replies aloud</label>
+        </div>
+        <KeyRow name="elevenlabs" label="ElevenLabs" url="https://elevenlabs.io/app/settings/api-keys" />
+      </div>
+    </div>
+  );
+}
 
 function Models3D() {
   const settings = useStore((s) => s.settings);
@@ -258,7 +319,7 @@ export default function SettingsView() {
       <h1>Settings</h1>
       <p className="sub">AI engines do the thinking: script breakdown, shot planning and prompt writing. Video platforms decide the prompt format.</p>
       <div className="row" style={{ marginBottom: 16 }}>
-        <Segmented value={tab} onChange={setTab} options={[{ id: 'engines', label: 'AI engines' }, { id: 'platforms', label: 'Video platforms' }, { id: 'models', label: '3D models' }]} />
+        <Segmented value={tab} onChange={setTab} options={[{ id: 'engines', label: 'AI engines' }, { id: 'platforms', label: 'Video platforms' }, { id: 'models', label: '3D models' }, { id: 'gen', label: 'Generation' }]} />
         <div className="grow" />
         {tab === 'engines' && <><Btn icon="plus" onClick={() => setAdding(true)}>Custom command</Btn><Btn icon="refresh" onClick={rescan} disabled={scanning}>{scanning ? 'Scanning...' : 'Re-scan'}</Btn></>}
       </div>
@@ -270,7 +331,7 @@ export default function SettingsView() {
           </div>
           {sorted.map((p) => <ProviderCard key={p.id} p={p} status={status[p.id]} isDefault={settings.defaultProvider === p.id} />)}
         </div>
-      ) : tab === 'platforms' ? <Platforms /> : <Models3D />}
+      ) : tab === 'platforms' ? <Platforms /> : tab === 'gen' ? <Generation /> : <Models3D />}
       {adding && <AddEngine onClose={() => setAdding(false)} />}
     </div>
   );

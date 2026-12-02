@@ -133,17 +133,31 @@ export async function renderAnimatic(project, shots, opts = {}, onProgress, isCa
       world.setEnvironment({ look, intExt: scene?.intExt || 'INT', time: scene?.time || 'DAY', set });
       const clip = clips[si];
       const n = Math.round(clip.dur * fps);
+      let vid = null;
+      if (opts.takes?.[shot.id]) {
+        vid = document.createElement('video'); vid.muted = true; vid.preload = 'auto'; vid.src = opts.takes[shot.id];
+        await new Promise((r) => { vid.onloadeddata = r; vid.onerror = () => { vid = null; r(); }; });
+      }
       const lines = (shot.dialogue || []).filter((l) => l.line);
       for (let f = 0; f < n; f++) {
         if (isCancelled?.()) throw new Error('Cancelled');
         const t = Math.min(1, (clip.in + (n > 1 ? (f / (n - 1)) * clip.dur : 0)) / Math.max(0.01, shot.duration || 5));
-        world.setLayout(layoutAt(layout, shot, t), project.bible.characters);
-        world.setLighting(renderer, sceneLighting(project, shot.sceneId));
-        applyKey(cam, sampleCamera(shot.camera, t), aspect);
-        renderer.render(world.scene, cam);
-        g.filter = look.mono ? 'grayscale(1) contrast(1.15)' : 'none';
-        g.drawImage(renderer.domElement, 0, 0, W, H);
-        g.filter = 'none';
+        if (vid) {
+          // a real take: draw its frame, letterboxed to the film's aspect
+          vid.currentTime = Math.min(Math.max(0, vid.duration - 0.04), clip.in + f / fps);
+          await new Promise((r) => { vid.onseeked = r; setTimeout(r, 500); });
+          g.fillStyle = '#000'; g.fillRect(0, 0, W, H);
+          const k = Math.min(W / vid.videoWidth, H / vid.videoHeight);
+          g.drawImage(vid, (W - vid.videoWidth * k) / 2, (H - vid.videoHeight * k) / 2, vid.videoWidth * k, vid.videoHeight * k);
+        } else {
+          world.setLayout(layoutAt(layout, shot, t), project.bible.characters);
+          world.setLighting(renderer, sceneLighting(project, shot.sceneId));
+          applyKey(cam, sampleCamera(shot.camera, t), aspect);
+          renderer.render(world.scene, cam);
+          g.filter = look.mono ? 'grayscale(1) contrast(1.15)' : 'none';
+          g.drawImage(renderer.domElement, 0, 0, W, H);
+          g.filter = 'none';
+        }
         const line = lines.length ? lines[Math.min(lines.length - 1, Math.floor(t * lines.length))] : null;
         drawOverlay(g, W, H, { shot, sizeLabel: `${shot.size} ${shot.angle} ${shot.movement}`, time, fps, line }, opts);
         await push();

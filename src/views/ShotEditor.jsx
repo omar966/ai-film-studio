@@ -15,6 +15,7 @@ import { Timeline, LightPanel, DirectPanel, setCameraKeyAt, setCharKeyAt } from 
 import { Segmented } from '../components/ui.jsx';
 import { AnimaticDialog } from '../components/Animatic.jsx';
 import { Assistant } from '../components/Assistant.jsx';
+import { FramesPanel } from '../components/Frames.jsx';
 import { sceneLighting, locationSet, heightsOf } from '../three/lighting.js';
 import { aiBlocking } from '../ai/tasks.js';
 import { aiReady } from '../ai/run.js';
@@ -267,7 +268,7 @@ export default function ShotEditor() {
         </div>
 
         <div className="side2">
-          <Segmented value={tab} onChange={setTab} options={[{ id: 'chat', label: 'Assistant' }, { id: 'shot', label: 'Shot' }, { id: 'direct', label: 'Direct' }, { id: 'light', label: 'Light' }]} />
+          <Segmented value={tab} onChange={setTab} options={[{ id: 'chat', label: 'Assistant' }, { id: 'shot', label: 'Shot' }, { id: 'direct', label: 'Direct' }, { id: 'light', label: 'Light' }, { id: 'frames', label: 'Frames' }]} />
           {sel?.kind === 'character' && project.bible.characters.find((c) => c.id === sel.id) && (
             <Section title={`Pose: ${selName}`} right={<Btn sm kind="ghost" icon="close" onClick={() => { setSel(null); stage.current.select(null); }} />}>
               <PoseGallery character={project.bible.characters.find((c) => c.id === sel.id)} pose={layout.characters[sel.id]?.pose || 'stand'} onPick={(p) => setCharPose(sel.id, p)} />
@@ -275,6 +276,7 @@ export default function ShotEditor() {
             </Section>
           )}
           {tab === 'chat' && <Assistant shot={shot} t={t} />}
+          {tab === 'frames' && <FramesPanel shot={shot} />}
           {tab === 'direct' && <DirectPanel shot={shot} project={project} />}
           {tab === 'light' && <LightPanel shot={shot} project={project} selected={sel?.kind === 'light' ? sel.id : null} onSelectLight={(id) => stage.current?.select({ kind: 'light', id })} />}
           {tab === 'shot' && <>

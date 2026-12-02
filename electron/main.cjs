@@ -339,8 +339,8 @@ ipcMain.handle('models:read', (_e, id) => {
   try { return new Uint8Array(fs.readFileSync(path.join(modelsDir(), `${id}.${m.ext}`))); } catch (_) { return null; }
 });
 ipcMain.handle('models:import', async (_e, kind) => {
-  const r = await dialog.showOpenDialog(win, { title: kind === 'audio' ? 'Import music or sound' : kind === 'hdri' ? 'Import an HDRI or 360 panorama' : kind === 'set' ? 'Import a 3D set piece' : 'Import a character model', properties: ['openFile', 'multiSelections'],
-    filters: kind === 'hdri' ? [{ name: 'HDRI / panorama', extensions: ['hdr', 'exr', 'jpg', 'jpeg', 'png'] }] : kind === 'audio' ? [{ name: 'Audio', extensions: ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'webm'] }] : [{ name: '3D models', extensions: ['glb', 'gltf', 'fbx'] }] });
+  const r = await dialog.showOpenDialog(win, { title: kind === 'video' ? 'Import generated clips' : kind === 'image' ? 'Import images' : kind === 'audio' ? 'Import music or sound' : kind === 'hdri' ? 'Import an HDRI or 360 panorama' : kind === 'set' ? 'Import a 3D set piece' : 'Import a character model', properties: ['openFile', 'multiSelections'],
+    filters: kind === 'video' ? [{ name: 'Video', extensions: ['mp4', 'webm', 'mov', 'm4v', 'mkv'] }] : kind === 'image' ? [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] : kind === 'hdri' ? [{ name: 'HDRI / panorama', extensions: ['hdr', 'exr', 'jpg', 'jpeg', 'png'] }] : kind === 'audio' ? [{ name: 'Audio', extensions: ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'webm'] }] : [{ name: '3D models', extensions: ['glb', 'gltf', 'fbx'] }] });
   if (r.canceled) return [];
   return r.filePaths.map((p) => addModel(fs.readFileSync(p), { name: path.basename(p).replace(/\.[^.]+$/, ''), ext: path.extname(p).slice(1), kind, source: 'upload' }));
 });
@@ -485,4 +485,102 @@ ipcMain.handle('eleven:speak', async (_e, { text, voice, model, stability, style
   });
   if (!r.ok) throw new Error(`ElevenLabs ${r.status}: ${(await r.text()).slice(0, 200)}`);
   return new Uint8Array(await r.arrayBuffer());
+});
+
+// ---------- media generation connectors (your own keys). Endpoints/models are editable in Settings, Generation.
+const b64 = (dataUrl) => { const m = String(dataUrl).match(/^data:([^;]+);base64,(.*)$/); return m ? { mime: m[1], data: m[2] } : null; };
+async function httpJSON(url, opts) {
+  const r = await fetch(url, opts);
+  const text = await r.text();
+  let j; try { j = JSON.parse(text); } catch (_) { j = null; }
+  if (!r.ok) throw new Error(`${new URL(url).host} ${r.status}: ${(j && (j.error?.message || j.message || JSON.stringify(j.error || j))) || text.slice(0, 300)}`.slice(0, 500));
+  return j;
+}
+const needKey = (name, label) => { const k = getSecret(name); if (!k) throw new Error(`Add your ${label} key in Settings, Generation.`); return k; };
+
+// Image generation: returns [{ dataUrl }]
+ipcMain.handle('gen:image', async (_e, { provider, model, prompt, refs = [], aspect = '16:9', n = 1, base }) => {
+  if (provider === 'gemini') {
+    const key = needKey('gemini', 'Google Gemini');
+    const parts = [{ text: `${prompt}\n\nAspect ratio ${aspect}.` }, ...refs.map((r) => b64(r)).filter(Boolean).map((x) => ({ inline_data: { mime_type: x.mime, data: x.data } }))];
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const j = await httpJSON(`${base || 'https://generativelanguage.googleapis.com/v1beta'}/models/${model || 'gemini-2.5-flash-image'}:generateContent`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+        body: JSON.stringify({ contents: [{ parts }], generationConfig: { responseModalities: ['IMAGE'], imageConfig: { aspectRatio: aspect } } }),
+      });
+      for (const p of j.candidates?.[0]?.content?.parts || []) { const d = p.inlineData || p.inline_data; if (d?.data) out.push({ dataUrl: `data:${d.mimeType || d.mime_type || 'image/png'};base64,${d.data}` }); }
+    }
+    if (!out.length) throw new Error('Gemini returned no image (it may have refused the prompt).');
+    return out;
+  }
+  if (provider === 'openai') {
+    const key = needKey('openai', 'OpenAI');
+    const size = aspect === '9:16' ? '1024x1536' : aspect === '1:1' ? '1024x1024' : '1536x1024';
+    let j;
+    if (refs.length) {
+      const fd = new FormData();
+      fd.append('model', model || 'gpt-image-1'); fd.append('prompt', prompt); fd.append('size', size); fd.append('n', String(n));
+      refs.slice(0, 10).forEach((r, i) => { const x = b64(r); if (x) fd.append('image[]', new Blob([Buffer.from(x.data, 'base64')], { type: x.mime }), `ref${i}.${x.mime.includes('png') ? 'png' : 'jpg'}`); });
+      j = await httpJSON(`${base || 'https://api.openai.com/v1'}/images/edits`, { method: 'POST', headers: { Authorization: `Bearer ${key}` }, body: fd });
+    } else {
+      j = await httpJSON(`${base || 'https://api.openai.com/v1'}/images/generations`, { method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model: model || 'gpt-image-1', prompt, size, n }) });
+    }
+    return (j.data || []).map((d) => ({ dataUrl: `data:image/png;base64,${d.b64_json}` }));
+  }
+  if (provider === 'seedream') {
+    const key = needKey('byteplus', 'BytePlus ModelArk');
+    const j = await httpJSON(`${base || 'https://ark.ap-southeast.bytepluses.com/api/v3'}/images/generations`, {
+      method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: model || 'seedream-4-0-250828', prompt: `${prompt} Aspect ratio ${aspect}.`, ...(refs.length ? { image: refs.slice(0, 10) } : {}), size: '2K', response_format: 'b64_json', watermark: false, sequential_image_generation: 'disabled' }),
+    });
+    return (j.data || []).map((d) => ({ dataUrl: d.b64_json ? `data:image/jpeg;base64,${d.b64_json}` : d.url }));
+  }
+  throw new Error(`Unknown image provider ${provider}`);
+});
+
+// Video generation (BytePlus ModelArk / Seedance): create a task, poll it, download the result
+ipcMain.handle('gen:videoCreate', async (_e, { base, model, prompt, firstFrame, refs = [], duration = 5, ratio = '16:9', resolution = '1080p' }) => {
+  const key = needKey('byteplus', 'BytePlus ModelArk');
+  const content = [{ type: 'text', text: `${prompt} --resolution ${resolution} --duration ${duration} --ratio ${ratio}` }];
+  if (firstFrame) content.push({ type: 'image_url', image_url: { url: firstFrame }, role: 'first_frame' });
+  for (const r of refs.slice(0, 9)) content.push({ type: 'image_url', image_url: { url: r }, role: 'reference_image' });
+  const j = await httpJSON(`${base || 'https://ark.ap-southeast.bytepluses.com/api/v3'}/contents/generations/tasks`, {
+    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ model, content }),
+  });
+  return { id: j.id || j.task_id };
+});
+ipcMain.handle('gen:videoPoll', async (_e, { base, id }) => {
+  const key = needKey('byteplus', 'BytePlus ModelArk');
+  const j = await httpJSON(`${base || 'https://ark.ap-southeast.bytepluses.com/api/v3'}/contents/generations/tasks/${id}`, { headers: { Authorization: `Bearer ${key}` } });
+  return { status: j.status, url: j.content?.video_url || j.video_url || null, error: j.error?.message || null };
+});
+ipcMain.handle('gen:download', async (_e, { url, meta }) => {
+  const r = await fetch(url); if (!r.ok) throw new Error(`Download failed: ${r.status}`);
+  const buf = Buffer.from(await r.arrayBuffer());
+  return addModel(buf, meta);
+});
+
+// Speech to text: Windows' built-in recogniser (offline), OpenAI or ElevenLabs
+ipcMain.handle('stt:transcribe', async (_e, { provider, wav, model }) => {
+  const bytes = Buffer.from(wav);
+  if (provider === 'openai' || provider === 'eleven') {
+    const fd = new FormData();
+    fd.append('file', new Blob([bytes], { type: 'audio/wav' }), 'speech.wav');
+    if (provider === 'openai') {
+      fd.append('model', model || 'gpt-4o-mini-transcribe');
+      const j = await httpJSON('https://api.openai.com/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: `Bearer ${needKey('openai', 'OpenAI')}` }, body: fd });
+      return j.text || '';
+    }
+    fd.append('model_id', model || 'scribe_v1');
+    const j = await httpJSON('https://api.elevenlabs.io/v1/speech-to-text', { method: 'POST', headers: { 'xi-api-key': needKey('elevenlabs', 'ElevenLabs') }, body: fd });
+    return j.text || '';
+  }
+  if (!isWin) throw new Error('Offline speech recognition is built into Windows only. Choose OpenAI or ElevenLabs in Settings, Generation.');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'afs-stt-')); const f = path.join(tmp, 'speech.wav');
+  fs.writeFileSync(f, bytes);
+  try {
+    const out = await runCapture('powershell.exe', [...PS, `Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); $r.SetInputToWaveFile('${f.replace(/'/g, "''")}'); $t = @(); while ($true) { $res = $r.Recognize(); if ($res -eq $null) { break }; $t += $res.Text }; $r.Dispose(); [Console]::Out.Write(($t -join ' '))`]);
+    return out.trim();
+  } finally { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {} }
 });

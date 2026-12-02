@@ -1,3 +1,4 @@
+const clone = (x) => (x == null ? x : JSON.parse(JSON.stringify(x)));
 import { update } from '../store.js';
 import { computeCamera } from './camera.js';
 import { aspectValue } from './vocab.js';
@@ -49,7 +50,7 @@ export function addShot(sceneId, afterId) {
 export function duplicateShot(id) {
   update((d) => {
     const i = d.shots.findIndex((s) => s.id === id);
-    const copy = structuredClone(d.shots[i]); copy.id = uid('sh');
+    const copy = clone(d.shots[i]); copy.id = uid('sh');
     d.shots.splice(i + 1, 0, copy);
     renumberShots(d);
   });

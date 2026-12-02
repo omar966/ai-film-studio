@@ -9,6 +9,9 @@ import { aiShots, quickShots, runSequential } from '../ai/tasks.js';
 import { aiReady } from '../ai/run.js';
 import { titleCase } from '../export/promptBuilder.js';
 import { AnimaticDialog } from '../components/Animatic.jsx';
+import { continuity } from '../ai/review.js';
+import { VersionsDialog } from '../components/Versions.jsx';
+import { useMemo } from 'react';
 
 function SpecSelect({ value, options, onChange, cls = '' }) {
   return (
@@ -18,10 +21,12 @@ function SpecSelect({ value, options, onChange, cls = '' }) {
   );
 }
 
-export const ShotCard = memo(function ShotCard({ shot, project, selected }) {
+export const ShotCard = memo(function ShotCard({ shot, project, selected, issues }) {
   const openEditor = useStore((s) => s.openEditor);
   const select = useStore((s) => s.select);
-  const url = useFrame(shotFrameArgs(project, shot, 'start', 400));
+  const previz = useFrame(shotFrameArgs(project, shot, 'start', 400));
+  const still = (shot.stills || []).find((x) => x.id === shot.selectedStill);
+  const url = still?.dataUrl || previz;
   const aspect = aspectValue(project.direction.aspect);
   const layout = project.layouts[shot.sceneId];
   const sceneChars = Object.keys(layout?.characters || {});
@@ -31,6 +36,8 @@ export const ShotCard = memo(function ShotCard({ shot, project, selected }) {
         <div className="frame" style={{ aspectRatio: String(Math.max(aspect, 1.2)) }} onClick={() => openEditor(shot.id)}>
           {url ? <img src={url} alt="" style={{ aspectRatio: String(aspect), objectFit: 'contain' }} /> : <div className="spin" />}
           <span className="badge">{shot.number}</span>
+          {(shot.selectedStill || shot.selectedTake) && <span className="badge" style={{ left: 'auto', right: 8, color: 'var(--good)' }}>{shot.selectedTake ? `▶ ${(shot.takes || []).length} take${(shot.takes || []).length > 1 ? 's' : ''}` : '✓ still'}</span>}
+          {issues?.length > 0 && <span className="badge" style={{ top: 'auto', bottom: 8, color: 'var(--accent)' }} title={issues.map((i) => i.text).join('\n')}>⚠ {issues.length}</span>}
           <div className="play"><span className="row"><Icon name="camera" /> Open in 3D editor</span></div>
         </div>
         <div className="topdown" title="Top-down plan: green = camera start, red = end"><TopDown shot={shot} layout={layout} characters={project.bible.characters} aspect={aspect} /></div>
@@ -78,6 +85,8 @@ export default function ShotsView() {
   const [busy, setBusy] = useState(null);
   const [filter, setFilter] = useState('all');
   const [animatic, setAnimatic] = useState(false);
+  const [versions, setVersions] = useState(null);
+  const issues = useMemo(() => continuity(project, useStore.getState().platforms.find((p) => p.id === project.platformId)), [project]);
   const ready = aiReady();
 
   const aiAll = async () => {
@@ -114,6 +123,7 @@ export default function ShotsView() {
         <Btn icon="film" onClick={() => setAnimatic(true)} disabled={!project.shots.length}>Animatic</Btn>
         <Btn kind="primary" icon="export" onClick={() => setView('export')}>Next: Export</Btn>
       </div>
+      {versions && <VersionsDialog sceneId={versions} onClose={() => setVersions(null)} />}
       {animatic && <AnimaticDialog onClose={() => setAnimatic(false)} sceneId={filter !== 'all' ? filter : null} />}
       {scenes.map((sc) => {
         const shots = project.shots.filter((s) => s.sceneId === sc.id);
@@ -123,11 +133,12 @@ export default function ShotsView() {
               <span className="tag">{sc.number}</span>
               <span className="h grow">{sc.heading}</span>
               <span className="small dim">{shots.length} shots · {shots.reduce((n, s) => n + s.duration, 0)}s</span>
+              <Btn sm icon="save" onClick={() => setVersions(sc.id)} title="Save or restore versions of this scene">Versions</Btn>
               <Btn sm icon="bolt" onClick={() => quickShots(sc.id)}>Quick</Btn>
               <Btn sm kind="ai" icon="sparkle" disabled={!!busy || !ready} onClick={() => aiOne(sc.id)}>{busy === sc.id ? 'Planning...' : 'AI plan'}</Btn>
             </div>
             <div className="shotgrid">
-              {shots.map((s) => <ShotCard key={s.id} shot={s} project={project} selected={selected === s.id} />)}
+              {shots.map((s) => <ShotCard key={s.id} shot={s} project={project} selected={selected === s.id} issues={issues[s.id]} />)}
               <button className="addshot" onClick={() => { const id = addShot(sc.id); openEditor(id); }}><span className="row"><Icon name="plus" /> Add shot</span></button>
             </div>
           </div>

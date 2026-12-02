@@ -13,6 +13,7 @@ import { BodySection, SetSection } from '../components/Bodies.jsx';
 import { CastLineup } from '../components/CastLineup.jsx';
 import { SetEditor, SetPreview } from '../components/SetEditor.jsx';
 import { aiBuildSet } from '../ai/tasks.js';
+import { generateModelSheet, fillMissingRefs, mediaSettings } from '../ai/media.js';
 import { useEffect } from 'react';
 
 const LIST = { character: 'characters', location: 'locations', costume: 'costumes' };
@@ -64,9 +65,23 @@ function Slot({ kind, entity, slot }) {
   );
 }
 
+function GenRefs({ kind, entity }) {
+  const toast = useStore((s) => s.toast);
+  const [busy, setBusy] = useState(null);
+  if (!api.genImage) return null;
+  const missing = (entity.refSlots || []).filter((s) => !(entity.refs || []).some((r) => r.slot === s.id)).length;
+  const run = async (k, fn, msg) => { setBusy(k); try { await fn(); toast(msg, 'good'); } catch (e) { toast(e.message, 'error'); } setBusy(null); };
+  return (
+    <div className="row">
+      {kind === 'character' && <Btn sm kind="ai" icon="user" disabled={!!busy} onClick={() => run('sheet', () => generateModelSheet(entity.id), 'Model sheet added to the references')} title="Front, side and back views of the character in costume: the strongest consistency reference">{busy === 'sheet' ? 'Painting...' : 'Model sheet'}</Btn>}
+      {missing > 0 && <Btn sm kind="ai" icon="image" disabled={!!busy} onClick={() => run('fill', () => fillMissingRefs(kind, entity.id), 'Missing references generated')} title={`Generate the ${missing} missing reference image(s) with ${mediaSettings().image.provider}`}>{busy === 'fill' ? 'Generating...' : `Fill ${missing} missing`}</Btn>}
+    </div>
+  );
+}
+
 function RefSlots({ kind, entity }) {
   const slots = [...(entity.refSlots || [])];
-  for (const r of entity.refs || []) if (!slots.some((s) => s.id === r.slot)) slots.push({ id: r.slot, label: 'Extra', why: 'Additional reference' });
+  for (const r of entity.refs || []) if (!slots.some((s) => s.id === r.slot)) slots.push({ id: r.slot, label: r.slot === 'sheet' ? 'Model sheet' : r.ai ? 'AI extra' : 'Extra', why: r.slot === 'sheet' ? 'Front, side and back: the strongest consistency reference' : 'Additional reference' });
   slots.push({ id: `extra-${(entity.refs || []).length}-${slots.length}`, label: '+ Extra', why: 'Optional extra reference' });
   const needed = (entity.refSlots || []).length;
   const have = (entity.refSlots || []).filter((s) => (entity.refs || []).some((r) => r.slot === s.id)).length;
@@ -78,6 +93,7 @@ function RefSlots({ kind, entity }) {
           : <span className={`tag ${have >= needed ? 'good' : have ? 'warn' : 'bad'}`}>{have}/{needed} needed</span>}
       </div>
       <div className="slots">{slots.map((s) => <Slot key={s.id} kind={kind} entity={entity} slot={s} />)}</div>
+      <div style={{ marginTop: 8 }}><GenRefs kind={kind} entity={entity} /></div>
     </div>
   );
 }
