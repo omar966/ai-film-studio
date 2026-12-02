@@ -12,7 +12,7 @@ import { titleCase } from '../export/promptBuilder.js';
 import { BodySection, SetSection } from '../components/Bodies.jsx';
 import { CastLineup } from '../components/CastLineup.jsx';
 import { SetEditor, SetPreview } from '../components/SetEditor.jsx';
-import { aiBuildSet } from '../ai/tasks.js';
+import { aiBuildSet, autoBlockLocation } from '../ai/tasks.js';
 import { generateModelSheet, fillMissingRefs, mediaSettings } from '../ai/media.js';
 import { useEffect } from 'react';
 
@@ -25,7 +25,11 @@ function scheduleSetBuild(id, name) {
   setTimers[id] = setTimeout(async () => {
     const { toast } = useStore.getState();
     toast(`Building the 3D set for ${titleCase(name)} from its photos...`, 'info');
-    try { const n = await aiBuildSet(id); toast(n ? `Set for ${titleCase(name)}: ${n}` : `Set ready for ${titleCase(name)}`, 'good'); } catch (e) { toast(e.message, 'error'); }
+    try {
+      const n = await aiBuildSet(id); toast(n ? `Set for ${titleCase(name)}: ${n}` : `Set ready for ${titleCase(name)}`, 'good');
+      const b = await autoBlockLocation(id, { onScene: (sc) => toast(`Blocking scene ${sc.number} in the new set...`, 'info') });
+      if (b) toast(`Blocked ${b} scene${b === 1 ? '' : 's'} in ${titleCase(name)}. Fine-tune it in Edit set, Blocking.`, 'good');
+    } catch (e) { toast(e.message, 'error'); }
   }, 2500);
 }
 

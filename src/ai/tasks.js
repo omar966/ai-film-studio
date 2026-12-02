@@ -307,6 +307,7 @@ ${scene.text}`;
         else if (types.includes(pr.type)) L.props.push({ ...base, type: pr.type });
       }
     }
+    L.blockedBy = 'ai';
     for (const s of d.shots.filter((x) => x.sceneId === sceneId)) reframe(d, s);
   });
   return r.notes || '';
@@ -528,4 +529,19 @@ Reply with ONLY JSON: {"reply": "one or two sentences: what you did, or your que
   const r = await runAI(prompt, { title: 'Scene assistant', json: true, images });
   const log = Array.isArray(r.tools) && r.tools.length ? applyTools(shotId, r.tools, tNow) : [];
   return { reply: String(r.reply || (log.length ? 'Done.' : '')), log };
+}
+
+// Block every scene at a location (skips scenes you blocked by hand)
+export async function autoBlockLocation(locationId, { force = false, onScene } = {}) {
+  const p = getProject();
+  const scenes = p.scenes.filter((s) => s.locationId === locationId && (force || p.layouts[s.id]?.blockedBy !== 'user'));
+  const library = useStore.getState().library || [];
+  let n = 0;
+  for (const sc of scenes) {
+    if (!sceneCharacterIds(getProject(), sc).length) continue;
+    onScene?.(sc);
+    await aiBlocking(sc.id, library);
+    n++;
+  }
+  return n;
 }

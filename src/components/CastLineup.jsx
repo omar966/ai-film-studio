@@ -16,22 +16,22 @@ import { titleCase } from '../export/promptBuilder.js';
 const ftIn = (m) => { const i = Math.round(m / 0.0254); return `${Math.floor(i / 12)}'${i % 12}"`; };
 
 // Slider for normal sizes (0.3-3 m). For taller characters its range is fixed while you drag, so it never runs away.
-function HeightSlider({ value, color, onChange }) {
+function HeightSlider({ value, color, onChange, onEdit }) {
   const [max, setMax] = useState(() => (value > 3 ? Math.ceil(value * 1.5) : 3));
   const dragging = useRef(false);
   useEffect(() => { if (!dragging.current) setMax(value > 3 ? Math.ceil(value * 1.5) : 3); }, [value]);
   return <input type="range" min="0.3" max={max} step="0.01" value={Math.min(value, max)} style={{ flex: 1, accentColor: color }}
-    onPointerDown={() => { dragging.current = true; }} onPointerUp={() => { dragging.current = false; setMax(value > 3 ? Math.ceil(value * 1.5) : 3); }}
+    onPointerDown={() => { dragging.current = true; onEdit?.(true); }} onPointerUp={() => { dragging.current = false; onEdit?.(false); setMax(value > 3 ? Math.ceil(value * 1.5) : 3); }}
     onChange={(e) => onChange(Number(e.target.value))} />;
 }
 
 // Type any height (metres). Commits on Enter or when leaving the box, so typing isn't interrupted.
-function HeightBox({ value, onChange }) {
+function HeightBox({ value, onChange, onEdit }) {
   const [v, setV] = useState(value.toFixed(2));
   const [editing, setEditing] = useState(false);
   useEffect(() => { if (!editing) setV(value.toFixed(2)); }, [value, editing]);
-  const commit = () => { setEditing(false); const n = Number(String(v).replace(',', '.')); if (n > 0.05 && n <= 200) onChange(Math.round(n * 100) / 100); else setV(value.toFixed(2)); };
-  return <input className="inp" style={{ width: 66, padding: '2px 6px', fontFamily: 'var(--mono)' }} value={v} onFocus={() => setEditing(true)} onChange={(e) => setV(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} title="Height in metres: any value, from 0.1 to 200" />;
+  const commit = () => { setEditing(false); onEdit?.(false); const n = Number(String(v).replace(',', '.')); if (n > 0.05 && n <= 200) onChange(Math.round(n * 100) / 100); else setV(value.toFixed(2)); };
+  return <input className="inp" style={{ width: 66, padding: '2px 6px', fontFamily: 'var(--mono)' }} value={v} onFocus={() => { setEditing(true); onEdit?.(true); }} onChange={(e) => setV(e.target.value)} onBlur={commit} onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()} title="Height in metres: any value, from 0.1 to 200" />;
 }
 
 export function CastLineup() {
@@ -42,7 +42,11 @@ export function CastLineup() {
   const [busy, setBusy] = useState(false);
   const chars = project.bible.characters.filter((c) => c.role !== 'extra');
   const H = heightsOf(project);
-  const ordered = chars; // fixed order so rows never move while you adjust them
+  const [editing, setEditing] = useState(false);
+  const [order, setOrder] = useState([]);
+  useEffect(() => { if (!editing) setOrder([...chars].sort((a, b) => (H[b.id] || 1.75) - (H[a.id] || 1.75)).map((c) => c.id)); }, [editing, project.bible.characters]);
+  // tallest first, re-sorted only after you let go of a slider or leave a height box (rows never move mid-edit)
+  const ordered = [...chars].sort((a, b) => { const ia = order.indexOf(a.id), ib = order.indexOf(b.id); return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib); });
   const tallest = Math.max(1.8, ...chars.map((c) => H[c.id] || 1.75));
 
   useEffect(() => {
@@ -71,41 +75,53 @@ export function CastLineup() {
     const s = st.current; if (!s) return;
     const build = () => {
       const look = lookById(project.direction.look);
-      s.world.setEnvironment({ look, intExt: 'INT', time: 'DAY', set: { room: { w: Math.max(30, tallest * 8), d: Math.max(12, tallest * 3), h: Math.max(6, tallest * 1.4) }, props: [] } });
-      const gap = Math.max(0.95, tallest * 0.45);
+      // tallest first; each character only takes the room its own size needs
+      const line = [...chars].sort((p, q) => (H[q.id] || 1.75) - (H[p.id] || 1.75));
+      const width = (h) => Math.max(0.7, h * 0.42);
+      const xs = []; let cursor = 0;
+      line.forEach((c, i) => { const w = width(H[c.id] || 1.75); if (i) cursor += w / 2; xs.push(cursor); cursor += w / 2 + 0.15; });
+      const span = cursor;
+      const shift = -span / 2;
+      const top = Math.max(2.5, Math.ceil(tallest * 1.12 * 2) / 2);
+      s.world.setEnvironment({ look, intExt: 'INT', time: 'DAY', set: { room: { w: Math.max(30, span + top * 6), d: Math.max(12, top * 3), h: Math.max(6, top * 1.4) }, props: [] } });
       const layout = { characters: {}, props: [] };
-      ordered.forEach((c, i) => { layout.characters[c.id] = { x: (i - (ordered.length - 1) / 2) * gap, z: 0, rot: 0, pose: 'stand' }; });
+      line.forEach((c, i) => { layout.characters[c.id] = { x: xs[i] + shift, z: 0, rot: 0, pose: 'stand' }; });
       s.world.setLayout(layout, project.bible.characters);
       s.extra.clear();
-      const half = ((ordered.length - 1) / 2) * gap;
+      const left = shift - 1.4 * Math.max(1, top / 4), right = span / 2;
       // height ruler on a back board
-      const top = Math.max(2.5, Math.ceil(tallest * 1.12 * 2) / 2);
       const step = top <= 3 ? 0.25 : top <= 8 ? 0.5 : top <= 20 ? 1 : top <= 50 ? 5 : 10;
       const majorEvery = step < 0.5 ? 0.5 : step * 2;
-      const gapX = Math.max(0.95, tallest * 0.45);
-      const board = new THREE.Mesh(new THREE.PlaneGeometry(half * 2 + 4.5 + gapX * ordered.length * 0.5, top + 0.1), new THREE.MeshStandardMaterial({ color: '#20242c', roughness: 1 }));
-      board.position.set(0.6, top / 2, -0.6); s.extra.add(board);
+      const refW = (refs.door ? 1.4 : 0) + (refs.chair ? 1 : 0) + (refs.car ? 6 : 0) + 1;
+      const boardW = right + refW - left + 0.6;
+      const boardX = (left + right + refW) / 2;
+      const board = new THREE.Mesh(new THREE.PlaneGeometry(boardW, top + 0.1), new THREE.MeshStandardMaterial({ color: '#20242c', roughness: 1 }));
+      board.position.set(boardX, top / 2, -0.6); s.extra.add(board);
       for (let y = 0; y <= top + 1e-6; y += step) {
         const major = Math.abs(y / majorEvery - Math.round(y / majorEvery)) < 1e-6;
-        const line = new THREE.Mesh(new THREE.PlaneGeometry(half * 2 + 4.5, major ? 0.012 : 0.005), new THREE.MeshBasicMaterial({ color: major ? '#8b93a7' : '#4a5263' }));
-        line.position.set(0.6, y, -0.59); s.extra.add(line);
-        if (major) { const t = textSprite(`${y.toFixed(1)} m`, '#cbd5e1'); t.layers.set(0); t.scale.multiplyScalar(0.55 * Math.max(1, top / 4)); t.position.set(-half - 1.25 * Math.max(1, top / 4), y + 0.05, -0.55); s.extra.add(t); }
+        const ln = new THREE.Mesh(new THREE.PlaneGeometry(boardW, major ? 0.012 * Math.max(1, top / 6) : 0.005 * Math.max(1, top / 6)), new THREE.MeshBasicMaterial({ color: major ? '#8b93a7' : '#4a5263' }));
+        ln.position.set(boardX, y, -0.59); s.extra.add(ln);
+        if (major) { const t = textSprite(`${y.toFixed(1)} m`, '#cbd5e1'); t.layers.set(0); t.scale.multiplyScalar(0.55 * Math.max(1, top / 4)); t.position.set(left + 0.7 * Math.max(1, top / 4), y + 0.05 * Math.max(1, top / 4), -0.55); s.extra.add(t); }
       }
-      ordered.forEach((c, i) => {
+      // name tags sized to each character, staggered so neighbours' tags don't collide
+      line.forEach((c, i) => {
         const h = H[c.id] || 1.75;
-        const t = textSprite(`${titleCase(c.name)}  ${h.toFixed(2)} m · ${ftIn(h)}`, c.color); t.layers.set(0); t.scale.multiplyScalar(0.5 * Math.max(1, top / 5));
-        t.position.set((i - (ordered.length - 1) / 2) * gap, h + 0.2, 0.1); s.extra.add(t);
+        const t = textSprite(`${titleCase(c.name)}  ${h.toFixed(2)} m · ${ftIn(h)}`, c.color); t.layers.set(0);
+        t.scale.multiplyScalar(0.42 * Math.max(0.8, Math.min(h / 1.75, top / 5)));
+        t.position.set(xs[i] + shift, h + 0.18 + (i % 2) * 0.22 * Math.max(1, h / 3), 0.1); s.extra.add(t);
       });
-      let x = half + 1.2;
+      let x = right + 0.6;
       const addRef = (type, label, w) => { const o = makeProp(type, look.palette); o.position.set(x + w / 2, 0, type === 'car' ? 0.6 : 0); if (type === 'door') o.position.z = -0.55; s.extra.add(o); const t = textSprite(label, '#9aa3b5'); t.layers.set(0); t.scale.multiplyScalar(0.45); t.position.set(x + w / 2, type === 'door' ? 2.35 : type === 'car' ? 1.75 : 1.15, 0.2); s.extra.add(t); x += w + 0.4; };
       if (refs.door) addRef('door', 'Door 2.1 m', 1.0);
       if (refs.chair) addRef('chair', 'Chair', 0.6);
       if (refs.car) { x += 1.3; addRef('car', 'Car', 1.8); }
-      if (!s.framed || Math.abs(Math.log(top / s.framed)) > 0.35) {
-        const cx = (half + x - 0.6) / 2 - half / 2;
-        const dist = Math.max(5, (x + half) * 1.25, top * 2.2);
-        s.cam.position.set(cx, top * 0.55, dist); s.orbit.target.set(cx, top * 0.4, 0); s.orbit.update(); s.framed = top;
+      const fitKey = `${top}|${Math.round(x - left)}`;
+      if (s.framed !== fitKey && (!s.framedTop || Math.abs(Math.log(top / s.framedTop)) > 0.35 || Math.abs((x - left) - s.framedW) > 2)) {
+        const cx = (left + x) / 2, wide = x - left;
+        const dist = Math.max(5, wide * 1.15, top * 2.2);
+        s.cam.position.set(cx, top * 0.55, dist); s.orbit.target.set(cx, top * 0.4, 0); s.orbit.update(); s.framedTop = top; s.framedW = wide;
       }
+      s.framed = fitKey;
     };
     s.build = build; build();
   }, [project.bible.characters, project.direction.look, refs]);
@@ -134,8 +150,8 @@ export function CastLineup() {
                   {m.kind === 'mannequin' && <select className="inp" style={{ width: 110, padding: '2px 6px' }} value={m.body} onChange={(e) => setModel(c, { body: e.target.value, height: m.height || undefined })}>{BODY_TYPES.map((b) => <option key={b.id} value={b.id}>{b.label}</option>)}</select>}
                 </div>
                 <div className="row small" style={{ flexWrap: 'nowrap' }}>
-                  <HeightSlider value={h} color={c.color} onChange={(v) => setModel(c, { height: v })} />
-                  <HeightBox value={h} onChange={(v) => setModel(c, { height: v })} />
+                  <HeightSlider value={h} color={c.color} onChange={(v) => setModel(c, { height: v })} onEdit={setEditing} />
+                  <HeightBox value={h} onChange={(v) => setModel(c, { height: v })} onEdit={setEditing} />
                   <span style={{ width: 44, textAlign: 'right', fontFamily: 'var(--mono)' }} className="dim">{ftIn(h)}</span>
                 </div>
               </div>
