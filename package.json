@@ -1,7 +1,7 @@
 {
   "name": "ai-film-studio",
   "productName": "AI Film Studio",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "description": "Script to shot list to 3D previz to AI video prompts.",
   "main": "electron/main.cjs",
   "type": "module",

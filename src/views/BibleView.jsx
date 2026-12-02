@@ -157,6 +157,7 @@ function LocationSet({ l }) {
   const build = async () => { setBusy(true); try { const n = await aiBuildSet(l.id); toast(n || `Set built for ${titleCase(l.name)}`, 'good'); } catch (e) { toast(e.message, 'error'); } setBusy(false); };
   return (
     <div className="col" style={{ gap: 6 }}>
+      <textarea className="inp" rows={2} value={l.focus || ''} placeholder="What matters here for blocking (e.g. 'the door on the right is the entrance; the stove is where she hides the key')" onChange={(e) => update((d) => { d.bible.locations.find((x) => x.id === l.id).focus = e.target.value; }, { history: false })} />
       <div className="row small"><span className="muted grow">3D set (blocked from the photos)</span>
         {l.set ? <span className="tag good">{l.set.props?.length || 0} pieces{l.set.w ? ` · ${l.set.w}x${l.set.d} m` : ''}</span> : <span className="tag">not built</span>}</div>
       {l.set && <div style={{ cursor: 'pointer' }} onClick={() => setOpen(true)}><SetPreview location={l} width={360} /></div>}

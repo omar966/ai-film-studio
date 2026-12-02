@@ -1,5 +1,5 @@
 // Location set editor: floor plan with draggable set dressing, room size, live 3D preview, rebuild from photos.
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useStore, update } from '../store.js';
 import { Btn, Modal, Icon } from './ui.jsx';
 import { useFrame } from '../three/thumbs.js';
@@ -16,15 +16,35 @@ import { uid } from '../script/parse.js';
 
 const FOOT = { table: [1.6, 0.9], chair: [0.5, 0.5], sofa: [2.1, 0.9], bed: [1.6, 2.1], door: [1.1, 0.12], window: [1.5, 0.1], wall: [4, 0.15], box: [0.8, 0.8], car: [4.2, 1.8], tree: [1.6, 1.6], lamp: [0.4, 0.4], pillar: [0.6, 0.6], counter: [2.4, 0.65], shelf: [1.2, 0.35], desk: [1.4, 0.7], bench: [1.8, 0.4], stairs: [1.2, 2.2], fence: [3.1, 0.1], railing: [3.1, 0.08], rock: [1.6, 1.2], tv: [1.2, 0.08], model: [1.5, 1.5] };
 
-export function SetPreview({ location, width = 520, look, layout = null }) {
+export function SetPreview({ location, width = 520, look, layout = null, viewKey = null, aspect = 16 / 9 }) {
   const project = useStore((s) => s.project);
   const st = location.set || {};
   const ext = (location.intExt || 'INT').startsWith('EXT');
   const w = st.w || 14, d = st.d || 14;
   const span = Math.max(w, d, 6);
   const key = { pos: [span * 0.55, span * 0.75, span * 0.95], target: [0, 0.6, -d * 0.08], lens: 24, roll: 0 };
-  const url = useFrame({ scene: { intExt: ext ? 'EXT' : 'INT', time: 'DAY', id: location.id }, layout: layout || { characters: {}, props: [] }, characters: project.bible.characters, look: look || lookById(project.direction.look), aspect: 16 / 9, key, width, set: { ...(location.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3 } : undefined, props: st.props || [] } });
+  const url = useFrame({ scene: { intExt: ext ? 'EXT' : 'INT', time: 'DAY', id: location.id }, layout: layout || { characters: {}, props: [] }, characters: project.bible.characters, look: look || lookById(project.direction.look), aspect, key: viewKey || key, width, set: { ...(location.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3 } : undefined, props: st.props || [] } });
   return url ? <img src={url} alt="" style={{ width: '100%', display: 'block', borderRadius: 8 }} /> : <div className="spin" />;
+}
+
+// The 3D set rendered from the photo's own viewpoint, with the photo laid over it
+function PhotoCompare({ location, layout }) {
+  const photo = (location.refs || []).find((r) => r.id === location.set?.photoRef) || location.refs?.[0];
+  const [aspect, setAspect] = useState(null);
+  const [mix, setMix] = useState(0.5);
+  useEffect(() => { if (!photo) return; const im = new Image(); im.onload = () => setAspect(im.width / im.height); im.src = photo.dataUrl; }, [photo?.id]);
+  if (!photo || !location.set?.photoCam) return <p className="small dim">Build the set from photos first: the comparison uses the viewpoint the AI read from the main photo.</p>;
+  if (!aspect) return <div className="spin" />;
+  return (
+    <div className="col" style={{ gap: 8 }}>
+      <div style={{ position: 'relative', borderRadius: 8, overflow: 'hidden' }}>
+        <SetPreview location={location} width={640} layout={layout} viewKey={location.set.photoCam} aspect={aspect} />
+        <img src={photo.dataUrl} alt="" style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'cover', opacity: mix, pointerEvents: 'none' }} />
+      </div>
+      <label className="row small"><span className="muted">3D set</span><input type="range" min="0" max="1" step="0.01" value={mix} onChange={(e) => setMix(Number(e.target.value))} style={{ flex: 1, accentColor: 'var(--accent)' }} /><span className="muted">Photo</span></label>
+      <span className="small dim">Slide between the 3D set and your photo seen from the same viewpoint. Drag pieces on the plan until they line up.</span>
+    </div>
+  );
 }
 
 export function SetEditor({ location, onClose }) {
@@ -37,6 +57,7 @@ export function SetEditor({ location, onClose }) {
   const [busy, setBusy] = useState(false);
   const scenesHere = project.scenes.filter((s2) => s2.locationId === loc.id);
   const [mode, setMode] = useState('set');
+  const [view, setView] = useState(loc.set?.photoCam ? 'compare' : 'overview');
   const [sceneId, setSceneId] = useState(scenesHere[0]?.id || null);
   const layout = sceneId ? project.layouts[sceneId] : null;
   const enterBlocking = (sid) => {
@@ -77,6 +98,11 @@ export function SetEditor({ location, onClose }) {
     <Modal title={`3D set: ${titleCase(loc.name)}`} onClose={onClose} width={1180}>
       <div className="row" style={{ alignItems: 'flex-start', gap: 16, flexWrap: 'nowrap' }}>
         <div style={{ width: 560, flex: 'none' }}>
+          {loc.refs?.length > 0 && !canSee() && <div className="card small" style={{ borderColor: 'var(--bad)', marginBottom: 8, padding: 10 }}>Your current AI engine can't see images, so it can't read the photos and the set will be guessed. Switch to Claude Code, Codex or Gemini CLI in the top bar.</div>}
+          {loc.set && loc.refs?.length > 0 && loc.set.seen === false && <div className="card small" style={{ borderColor: 'var(--accent)', marginBottom: 8, padding: 10 }}>This set was built without the AI seeing the photos. Rebuild it with an engine that can see images.</div>}
+          <label className="lbl">What matters here (the AI treats this as top priority)</label>
+          <textarea className="inp" rows={2} style={{ marginBottom: 8 }} value={loc.focus || ''} placeholder="e.g. Door on the right is where Noor enters. The table is the centre of the action. The window matters for the light."
+            onChange={(e) => update((d) => { d.bible.locations.find((x) => x.id === loc.id).focus = e.target.value; }, { history: false })} />
           <div className="row" style={{ marginBottom: 8 }}>
             <Segmented value={mode} onChange={(m2) => (m2 === 'block' ? enterBlocking(sceneId) : (setMode('set'), setSel(null)))} options={[{ id: 'set', label: 'Set dressing' }, { id: 'block', label: `Blocking${scenesHere.length ? ` (${scenesHere.length} scene${scenesHere.length > 1 ? 's' : ''})` : ''}` }]} />
             {mode === 'block' && <select className="inp" style={{ width: 260 }} value={sceneId || ''} onChange={(e) => { setSceneId(e.target.value); enterBlocking(e.target.value); }}>{scenesHere.map((x) => <option key={x.id} value={x.id}>{x.number}. {x.heading}{project.layouts[x.id]?.blockedBy === 'user' ? ' (yours)' : project.layouts[x.id]?.blockedBy === 'ai' ? ' (AI)' : ''}</option>)}</select>}
@@ -102,7 +128,8 @@ export function SetEditor({ location, onClose }) {
                 <g key={p.id} opacity={fixed ? 0.55 : 1} transform={`translate(${X(p.x)} ${Z(p.z)}) rotate(${(-(p.rot || 0) * 180) / Math.PI})`} onPointerDown={(e) => !fixed && drag(e, p, p._w)} style={{ cursor: fixed ? 'default' : 'move' }}>
                   <rect x={(-fw / 2) * sc} y={(-fd / 2) * sc} width={fw * sc} height={Math.max(4, fd * sc)} rx="3" fill={sel === p.id ? '#f5b54455' : '#3a4560'} stroke={sel === p.id ? '#f5b544' : '#7b88a8'} />
                   <line x1="0" y1="0" x2="0" y2={Math.max(8, (fd / 2) * sc + 6)} stroke={sel === p.id ? '#f5b544' : '#7b88a8'} strokeWidth="2" />
-                  <text y="4" fontSize="10.5" fill="#dfe4ee" textAnchor="middle" style={{ pointerEvents: 'none' }} transform={`rotate(${((p.rot || 0) * 180) / Math.PI})`}>{PROP_TYPES.find((t) => t.id === p.type)?.label || p.type}</text>
+                  <text y="4" fontSize="9.5" fill="#dfe4ee" textAnchor="middle" style={{ pointerEvents: 'none' }} transform={`rotate(${((p.rot || 0) * 180) / Math.PI})`}>{(() => { const t = p.label || PROP_TYPES.find((x) => x.id === p.type)?.label || p.type; return t.length > 16 ? t.slice(0, 15) + '…' : t; })()}</text>
+                  <title>{p.label || p.type}</title>
                 </g>
               );
             })}
@@ -132,7 +159,8 @@ export function SetEditor({ location, onClose }) {
           </div>}
         </div>
         <div className="col grow" style={{ gap: 12, minWidth: 0 }}>
-          <SetPreview location={loc} width={600} layout={mode === 'block' ? layout : null} />
+          <Segmented value={view} onChange={setView} options={[{ id: 'overview', label: '3D overview' }, { id: 'compare', label: 'Compare with photo' }]} />
+          {view === 'overview' ? <SetPreview location={loc} width={600} layout={mode === 'block' ? layout : null} /> : <PhotoCompare location={loc} layout={mode === 'block' ? layout : null} />}
           <div className="row">
             <Btn kind="ai" icon="sparkle" disabled={busy || !aiReady()} onClick={rebuild}>{busy ? 'Reading the photos...' : loc.set ? 'Rebuild from photos' : 'Build from photos'}</Btn>
             <span className="small dim">{loc.refs?.length ? `${loc.refs.length} photo${loc.refs.length > 1 ? 's' : ''}` : 'No photos yet: the AI designs it from the script'}{loc.refs?.length && !canSee() ? '. Your AI engine cannot see images.' : ''}</span>
@@ -164,6 +192,8 @@ function BlockTools({ project, sceneId, sel, setSel, setL }) {
   const turnTo = (other) => setL((Lx) => { const a = Lx.characters[cid], b = Lx.characters[other]; a.rot = +Math.atan2(b.x - a.x, b.z - a.z).toFixed(4); });
   return (
     <div className="col" style={{ gap: 8, marginTop: 8 }}>
+      <textarea className="inp" rows={2} value={L.notes || ''} placeholder={`What matters in scene ${scene.number}, e.g. "she must be near the door to leave fast; he never stands up"`}
+        onChange={(e) => update((d) => { d.layouts[sceneId].notes = e.target.value; }, { history: false })} />
       <div className="row">
         <Btn sm kind="ai" icon="sparkle" disabled={busy || !aiReady()} onClick={ai}>{busy ? 'Blocking...' : 'Auto-block with AI'}</Btn>
         <Btn sm icon="bolt" onClick={quick}>Quick arrange</Btn>

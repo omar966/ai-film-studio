@@ -7,6 +7,8 @@ import { ENV_PRESETS, LIGHT_SETUPS, buildSetup, heightsOf, locationSet } from '.
 import { TOOL_DOCS, sceneState, applyTools } from './sceneTools.js';
 import { PROP_TYPES } from '../film/vocab.js';
 import { BODY_TYPES } from '../three/rig.js';
+import { photoToPlan } from '../film/photoPlan.js';
+import { canSee } from './run.js';
 import { layoutAt, framingLayout } from '../film/anim.js';
 import { computeCamera, describeMove } from '../film/camera.js';
 import { aspectValue } from '../film/vocab.js';
@@ -268,7 +270,7 @@ Location: ${scene.heading}${loc?.description ? ` - ${loc.description}` : ''}
 Poses available: ${POSES.map((x) => x.id).join(', ')}
 Prop types available: table, chair, sofa, bed, door, window, wall, box, car, tree, lamp, pillar${sets.length ? `, and these 3D models (use type "model" with "model": name): ${sets.map((m) => `"${m.name}"`).join(', ')}` : ''}
 
-${images.length ? `Reference images are attached (location photos and/or a reference frame). Match the layout of the place in them: where walls, doors, furniture and windows are, and where people stand in the reference frame.
+${focusText(p, scene)}${images.length ? `Reference images are attached (location photos and/or a reference frame). Match the layout of the place in them: where walls, doors, furniture and windows are, and where people stand in the reference frame.
 
 ` : ''}Block the scene at its key moment: place every character with a pose that fits the action, and add the props and set dressing the action needs (furniture people sit at, doors they enter through, cars they lean on). Keep people at least 0.6 m apart unless touching.
 
@@ -313,9 +315,15 @@ ${scene.text}`;
   return r.notes || '';
 }
 
+function focusText(p, scene) {
+  const loc = p.bible.locations.find((l) => l.id === scene.locationId);
+  const notes = [loc?.focus && `About this location: ${loc.focus}`, p.layouts[scene.id]?.notes && `For this scene: ${p.layouts[scene.id].notes}`].filter(Boolean);
+  return notes.length ? `\nWHAT THE DIRECTOR SAYS MATTERS (top priority, follow it):\n${notes.join('\n')}\n` : '';
+}
+
 function roomText(p, scene) {
   const set = locationSet(p, scene.id);
-  const fixed = (set?.props || []).map((x) => `${x.type} at x=${x.x} z=${x.z}`).join('; ');
+  const fixed = (set?.props || []).map((x) => `${x.label ? `${x.label} (${x.type})` : x.type} at x=${x.x} z=${x.z}`).join('; ');
   const room = scene.intExt.startsWith('EXT') ? 'This is an exterior; keep the action within about 10 m of the origin.'
     : `This is an interior room ${set?.room?.w || 14} m wide x ${set?.room?.d || 14} m deep centred on the origin (walls at x = ±${(set?.room?.w || 14) / 2} and z = -${(set?.room?.d || 14) / 2}); keep the action inside it.`;
   return `${room}${fixed ? ` The location's built set (fixed, do not add these again): ${fixed}.` : ''}`;
@@ -346,6 +354,7 @@ export async function aiDirectShot(shotId, text, library = []) {
   const prompt = `You are a film director and cinematographer working in a 3D previsualisation tool. Turn the director's description into blocking, character animation, camera and lighting for ONE shot.
 
 DIRECTOR SAYS: "${text}"
+${focusText(p, scene)}
 
 WORLD: metres seen from above; x to the right, y up, z toward the audience. ${roomText(p, scene)} Character heights: ${p.bible.characters.map((c) => `${c.name} ${(heightsOf(p)[c.id] || 1.75).toFixed(2)} m`).join(', ')}.
 Facing in degrees: 0 = toward +z, 90 = toward +x, -90 = toward -x, 180 = toward -z, or the NAME of who they look at.
@@ -436,31 +445,32 @@ Return ONLY JSON:
 export async function aiBuildSet(locationId) {
   const p = getProject();
   const loc = p.bible.locations.find((l) => l.id === locationId);
-  const images = (loc.refs || []).slice(0, 6).map((r) => ({ dataUrl: r.dataUrl, label: `photo of ${loc.name} (${r.slot})` }));
+  const refs = [...(loc.refs || [])].sort((x, y) => (x.slot === 'establishing' ? -1 : y.slot === 'establishing' ? 1 : 0));
+  const images = refs.slice(0, 4).map((r, i) => ({ dataUrl: r.dataUrl, label: i === 0 ? `MAIN PHOTO of ${loc.name}: describe THIS one` : `extra photo of ${loc.name} (${r.slot})` }));
   const scenes = p.scenes.filter((s) => s.locationId === locationId);
   const ext = (loc.intExt || scenes[0]?.intExt || 'INT').startsWith('EXT');
-  const prompt = `You are a production designer turning location photos into a simple 3D set for previsualisation.
-${images.length ? 'Study the attached photos of the location carefully: estimate its real size and where the walls, doors, windows and main furniture or features are.' : 'There are no photos; design a plausible set from the description and the scenes.'}
-
+  const prompt = `You are a production designer. ${images.length ? 'Look carefully at the MAIN PHOTO and describe the place exactly as it appears in it, so a 3D set can be rebuilt to match the photo.' : 'There are no photos: design a plausible set for these scenes and describe it as if it were a photo taken from the front.'}
+Do NOT invent metre coordinates. For each important item only say WHERE IT IS IN THE PHOTO:
+- image_x: horizontal position of the item's centre in the photo, 0 = left edge, 0.5 = centre, 1 = right edge
+- depth: how far from the camera, 0 = right in front of the camera, 0.5 = middle of the room, 1 = against the far wall
+- wall: "back" (the wall facing the camera), "left", "right", "front" (behind the camera) if it stands against a wall, else "none"
+- facing (free-standing items only): "camera", "away", "left" or "right" as seen in the photo
+Also say where the photo was taken from, relative to the main acting space ("front" unless it is clearly a side or reverse view), its lens ("wide", "normal" or "tele") and the camera height in metres. Estimate the room size as seen in the photo: width_across = left to right, depth_into = from the camera to the far wall${ext ? ' (for an exterior, the size of the visible acting area)' : ''}.
+${loc.focus ? `\nTHE DIRECTOR SAYS WHAT MATTERS HERE (top priority, make sure these are present and placed right): ${loc.focus}\n` : ''}
 LOCATION: ${loc.name} (${ext ? 'exterior' : 'interior'})${loc.description ? ` - ${loc.description}` : ''}
-SCENES HERE: ${scenes.map((s) => `${s.number}. ${s.heading}: ${s.text.slice(0, 400).replace(/\n+/g, ' ')}`).join('\n') || 'none'}
+SCENES HERE: ${scenes.map((s) => `${s.number}. ${s.heading}: ${s.text.slice(0, 350).replace(/\n+/g, ' ')}`).join('\n') || 'none'}
 
-Coordinates are metres seen from above, origin at the centre of the space. x to the right, z toward the main camera position (the open "fourth wall" side of a room is +z). The back wall is at z = -depth/2, side walls at x = ±width/2.
-Facing in degrees: 0 = facing +z (toward camera), 90 = toward +x, -90 = toward -x, 180 = toward -z. Doors and windows on the back wall face 0; on the left wall (x = -width/2) face 90; on the right wall face -90.
-Prop types available: ${PROP_TYPES.map((x) => x.id).join(', ')}. Use "wall" for interior partitions, "box" for anything else box-like, "pillar" for columns or posts.
-Leave a clear acting area in the middle where the scenes' action happens. Use real-world sizes (a door is 1 m wide; a table seats 4 around ~1.6 x 0.9 m).
+Item types you can use: ${PROP_TYPES.map((x) => x.id).join(', ')} ("wall" = a partition, "box" = any other box-like object, "pillar" = column or post). Include doors, windows, the big furniture and anything the scenes' action uses. Give each a short "label" of what it really is ("wood-burning stove", "fishing nets").
 
 Return ONLY JSON:
-{"width": 8, "depth": 6, "height": 2.8, "props": [{"type": "door", "x": -2, "z": -3, "facing": 0}], "description": "one-sentence visual description of the place for prompts", "notes": "how the photos were interpreted"}`;
+{"room": {"width_across": 6, "depth_into": 5, "height": 2.7}, "photo": {"from": "front", "lens": "normal", "camera_height": 1.5},
+ "items": [{"type": "counter", "label": "stone counter", "wall": "left", "image_x": 0.1, "depth": 0.5}, {"type": "table", "label": "kitchen table", "wall": "none", "image_x": 0.5, "depth": 0.45, "facing": "camera"}],
+ "description": "one-sentence visual description of the place for prompts", "notes": "one sentence: what the photo shows and how you read it"}`;
   const r = await runAI(prompt, { title: `Build set: ${loc.name}`, json: true, images });
+  const plan = photoToPlan(r, PROP_TYPES.map((x) => x.id));
   update((d) => {
     const L = d.bible.locations.find((x) => x.id === locationId);
-    const w = Math.max(2, Math.min(60, Number(r.width) || 10)), dd = Math.max(2, Math.min(60, Number(r.depth) || 8));
-    L.set = {
-      w: ext ? 0 : w, d: ext ? 0 : dd, h: Math.max(2, Math.min(12, Number(r.height) || 3)),
-      props: (r.props || []).filter((x) => PROP_TYPES.some((t) => t.id === x.type)).map((x) => ({ id: Math.random().toString(36).slice(2, 9), type: x.type, x: Math.round((Number(x.x) || 0) * 100) / 100, z: Math.round((Number(x.z) || 0) * 100) / 100, rot: +(((Number(x.facing) || 0) * Math.PI) / 180).toFixed(4), scale: 1 })),
-      builtFrom: images.length, notes: r.notes || '',
-    };
+    L.set = { w: ext ? 0 : plan.w, d: ext ? 0 : plan.d, h: plan.h, area: ext ? { w: plan.w, d: plan.d } : undefined, props: plan.props, photoCam: images.length ? plan.photoCam : null, photoRef: images.length ? refs[0].id : null, builtFrom: images.length, notes: r.notes || '', seen: images.length > 0 && canSee() };
     if (r.description && !L.description) L.description = r.description;
   });
   return r.notes || '';
@@ -516,6 +526,7 @@ ${TOOL_DOCS}
 
 SCENE TEXT:
 ${scene.text.slice(0, 2000)}
+${focusText(p, scene)}
 
 CURRENT STATE (JSON):
 ${JSON.stringify(sceneState(p, shot, tNow))}
