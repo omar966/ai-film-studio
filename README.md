@@ -41,15 +41,33 @@ npm run dist:linux   # Linux AppImage
 | Step | What you do |
 |---|---|
 | **1. Script** | Drop in a **PDF, Fountain, Final Draft (.fdx) or text** file, or **paste** the whole script or one scene at a time. Scenes are split by their headings. You can edit, reorder or delete scenes. |
-| **2. Direction** | Pick a **look** (12 styles, each shown as your own scene lit that way), frame shape, camera personality, lens feel, coverage, pacing, texture and genre. Or click **Suggest from my script** to let your AI propose all of it. |
+| **2. Direction** | Pick a **look** (12 styles), frame shape, camera personality, lens feel, coverage, pacing, texture and genre. Every look card shows the same little scene so you can compare them (**two people wide**, **close on a face**, or **my first scene**), with a short line saying what the light does ("hard side light · desaturated · hazy"). The **lighting environments** are thumbnails too: a grey ball shows the light's softness and direction, a mirror ball shows the surroundings. Or click **Suggest from my script** to let your AI propose all of it. |
 | **3. Story bible** | **AI breakdown** finds characters (with visual descriptions), **costumes per scene** and locations. **Quick breakdown** does the same offline from the script. The app works out **how many reference images each one needs** (lead: 4, supporting: 3, minor: 1, extra: 0, locations: 1 to 3) and shows a readiness meter. Drop images onto the slots. |
-| **4. Shots** | **AI plan** creates a shot list per scene (size, angle, move, lens, duration, subjects, dialogue, sound). **Quick shot list** works offline. Each shot card shows the rendered frame and a top-down plan. Change anything from the card. |
+| **4. Shots** | **Direct shot by shot** walks you through the script one moment at a time (see below). **AI plan** does it for you: it reads the scene moment by moment and gives every shot its size, angle, move, lens, duration, subjects, dialogue and sound, plus **where everyone is and how they move** during the shot. **Quick shot list** works offline. Each shot card shows the rendered frame and a top-down plan, with a badge for shots that have their own setup (◆) or continue the action (↪). Change anything from the card. |
 | **3D editor** | Click a frame to open it. Drag characters, props, the **start (green)** and **end (red)** camera and their look-at points. Switch to **Through the lens** and drag to frame the shot like a camera operator. Press **Play** to watch the move. Choose size, angle and lens from **rendered thumbnails of your actual scene**, and camera moves from animated diagrams. When you drag the camera, the app works out the move name (push in, orbit, crane...) so the prompt follows what you built. The prompt preview updates live. |
 | **5. Storyboard** | All shots as frames (stills, takes or previz) with continuity flags. Drag to reorder, insert a shot with AI anywhere, get AI coverage suggestions, save and restore scene versions, and play the board as a slideshow with the voices. |
 | **6. Edit** | Voice every line (your computer's voices, ElevenLabs, or record your own voice), fit shot lengths to the dialogue, then cut: reorder shots, trim or extend them, re-time and adjust speech, add music with fades. Export the cut as a video with sound, or the mix as WAV. |
 | **7. Export** | Choose the platform, then **Shot by shot** or **Multi-shot** (several shots in one 15 s Seedance generation with timestamps). Use **Instant template** or **AI-written** prompts. Copy one or all, or **Export folder**, which writes `prompts.md / .json / .csv`, a `storyboard.html`, your reference images and a previz frame for every shot. |
 
 Composition goes into the prompt: the app projects your 3D blocking through the lens and writes things like *"Noor frame left, foreground, facing camera; Elias frame right, background, in profile."*
+
+## Directing shot by shot
+
+**Shots → Direct shot by shot** (or **Direct** on one scene) goes through the script one moment at a time, each action line or line of dialogue in turn, and shows how many moments already have a shot.
+
+- **Choose how the shot relates to the others:**
+  - **Same moment, new angle:** everyone stays where they are; only the camera changes (classic coverage).
+  - **Continue the action:** the shot starts exactly where the previous one ended, so the action keeps moving.
+  - **New setup:** a fresh arrangement for this shot only. The other shots keep theirs.
+- **Place people on the plan** and drag the white dot to turn them. Switch the plan to **Moves** and drag someone to where they go during the shot: they walk (or run) there, and the shot shows a start and an end frame. Bring characters into the shot or take them out, and pick a pose (a chair appears when someone sits where there is none).
+- **Pick the shot:** size and angle (including over the shoulder) from rendered thumbnails of this very shot, the camera move from animated diagrams, then lens and length. Two big frames show the start and the end of the shot, and you can scrub through any move.
+- **Add shot, next moment** moves on; **Add, another angle** covers the same moment again; **Add and fine-tune in 3D** opens the 3D editor.
+- **AI ideas for this moment** suggests three different ways to shoot it. Load one, then change anything.
+- **AI: direct the rest of this scene** / **of the script** plans every moment from here on that has no shot yet. Your own shots stay.
+
+The 3D editor has the same choice for any shot under **Shot setup**: **Same setup**, **New action** (its own copy of the blocking) or **Continue from** the previous shot. The **Cast** tab adds or removes people from the scene, or from just this shot when it has its own setup, and can create a new character or extra on the spot.
+
+**The camera follows film grammar:** over-the-shoulder shots stay behind the near shoulder (the lens gets longer automatically when the actors are far apart), shots keep to the same side of the line as the shot before them (the 180° rule), and tracking, trucking and panning shots travel with a character who walks.
 
 ---
 
@@ -86,8 +104,10 @@ Each platform is a JSON profile that holds its limits (durations, max reference 
 
 ## 3D characters, sets and blocking
 
-- **Mannequins:** every character gets a poseable mannequin. Pick a body type in the Story bible (man, woman, tall, heavy, athletic, elderly, teen, child). The app guesses one from the character description.
+- **Mannequins:** every character gets a realistic, fully rigged human body (with fingers), dressed in the character's colour so you can tell people apart in any frame. Pick a body type in the Story bible: man, woman, tall, heavy, athletic, elderly man, elderly woman, teen, child, girl or boy. The app guesses one from the character description, and heights from the Cast lineup scale the body.
 - **Poses:** in the 3D editor, click a character to choose a pose: stand, walk, run, sit, sit on the floor, kneel, crouch, lie down, arms crossed, point, hands up, on the phone, hands on hips, reach, head down. Poses go into the prompts ("Elias center frame, seated, in profile").
+- **Pose by hand:** click **✋ Pose by hand** and drag the handles on the hands, feet, head and chest; elbows and knees bend naturally. **Mirror** flips a pose. **Enhance pose** has the AI make your rough pose more natural and expressive, and **Make it** builds a pose from words ("hands on head in despair").
+- **Key poses and in-betweens:** turn on **Animate**, pose a character at two or more moments, and each pose becomes a key. **✦ in-betweens** on the character's timeline track has the AI add natural breakdown poses between your keys.
 - **Your own rigs:** upload GLB, glTF (embedded) or FBX humanoids, such as Mixamo, Character Creator, VRoid, Unreal or Blender exports. The skeleton is detected automatically and the same poses work on it. Set the height, and flip the model if it faces backwards.
 - **Tripo AI:** add your Tripo API key in **Settings → 3D models** (stored encrypted on your computer). Then, from a character's **3D body → Generate with Tripo AI**, build a textured, auto-rigged character from its reference image or description. Locations can generate a whole **3D set**, and the editor's **Add prop → Generate with Tripo AI** makes any prop. Generated models go into your local model library. If Tripo changes its API, adjust the connector settings there without updating the app.
 - **AI blocking:** in the 3D editor, **AI blocking** has your AI engine read the scene and place every character (with poses) and the props, then re-frames the scene's shots. Undo with Ctrl+Z.
@@ -113,6 +133,10 @@ AI engines that can look at images: Claude Code, Codex (ChatGPT) and Gemini CLI.
 ## Sets, sizes and the scene assistant
 
 - **Location sets from photos:** add photos to a location and the AI builds its 3D set. It describes where each item sits in the main photo (left or right, how far back, which wall, and where the photo was taken from), and the app turns that into a floor plan with the photo's own perspective. **Compare with photo** renders the set from the photo's viewpoint with your photo laid over it, so you can line pieces up. Write **What matters here** for a location (and per scene in Blocking) and the AI treats it as top priority when building the set, blocking and directing. This also runs automatically before shots are planned, blocked or directed, so every scene plays out in a space that matches your references. Fine-tune it in the **set editor**: a floor plan with draggable pieces, room dimensions and a live 3D preview. Its **Blocking** mode lets you pick any scene at that location and place, turn and pose the characters (plus scene props) on the plan before you shoot it. Every scene is auto-blocked when the set is built, and scenes you block by hand are never overwritten.
+- **Exteriors and terrain:** an exterior location gets real ground instead of a room. In the set editor, start from a preset (flat field, rolling hills, cliff over the sea, beach, hill top, valley, desert dunes, street, forest clearing, snowy mountain), choose the ground (grass, dirt, sand, rock, snow, mud, asphalt, forest floor) and its roughness, and add hills, dips, slopes, cliff edges, water, paths and roads. When the AI builds an exterior from photos, it reads the terrain from them too. People, props and cameras stand on the ground, so a shot on a hillside frames correctly.
+- **A 3D model as the location:** under **3D model of the location**, import a GLB or FBX (a scanned room, a Blender or Unreal set, a downloaded street), generate one with **Tripo from photo**, or pick a Sketchfab model. Set its size and turn, and hide the simple room walls if the model has its own.
+- **Sketchfab:** connect your own account in **Settings → 3D models** with your API token (sketchfab.com → Settings → Password & API; stored encrypted). The set editor then searches free, downloadable Sketchfab models: **Replace piece** swaps the selected block on the plan for a real model at the same place and size, **Use as the whole location** makes a model the set, and **Upgrade pieces (Sketchfab)** swaps up to 10 furniture blocks at once for the top match, using the names the AI read from your photos. Downloads go into your model library and are reused. Every model keeps its author and licence, and **Export folder** writes them to `credits.txt`. Check each licence before you publish: some free models are Creative Commons *NonCommercial*.
+- **Backdrops:** give a location what is seen behind the set: a **backdrop wall**, a **full-screen background** or a **360° surround** (panorama). Use the location photo, upload an image, or describe it and click **Create with ChatGPT (OpenAI)**, Gemini or Seedream, whichever image model is chosen in **Settings → Generation**. It needs that service's API key; for ChatGPT images that is an OpenAI API key (platform.openai.com), which is billed separately from a ChatGPT subscription.
 - **Cast lineup:** an interactive 3D lineup of the whole cast against a height ruler, with a door, chair and car for scale. Set each character's height and build with sliders, or use **AI estimate sizes** (from descriptions, ages and full-body references). Heights drive the mannequins, framing (a child's close-up sits lower) and the AI's blocking.
 - **Scene assistant (Assistant tab in the 3D editor):** chat with an on-set AI that acts on the scene through tools, like an MCP server built into the app. It can move and pose characters, set keyframes, frame and key the camera, add and move props, and set environments, lighting setups and individual lights. It sees the full scene state, reports each action, and anything it does can be undone.
 
@@ -138,8 +162,14 @@ electron/main.cjs        desktop shell: runs AI CLIs, files, platform profiles, 
 platforms/seedance.json  built-in Seedance profile
 src/script/              PDF / Fountain / FDX / paste parsing
 src/film/                film vocabulary, camera math, breakdown and shot logic
-src/three/               3D world, interactive stage, thumbnail renderer
-src/ai/                  engine registry, runner, AI tasks and prompts
+                         (beats.js: script moments, setup.js: per-shot setups, plan.js: building planned shots)
+src/three/               3D world, interactive stage, thumbnail renderer, mannequins, terrain
+src/ai/                  engine registry, runner, AI tasks and prompts, Sketchfab
 src/export/              platform prompt builder
-src/views/               the screens
+src/views/               the screens (DirectorView.jsx: directing shot by shot)
+public/mannequins/       the default rigged bodies (.glb)
+tools/build_mannequins.py  rebuilds them from MakeHuman's CC0 data
 ```
+
+## Credits
+The default mannequins are built from the [MakeHuman](https://github.com/makehumancommunity/makehuman) base mesh, body targets, skeleton and skin weights, which MakeHuman released under CC0 1.0. Models you download from Sketchfab keep their own Creative Commons licences; their credits are listed in `credits.txt` when you export.

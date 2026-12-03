@@ -1,7 +1,7 @@
 {
   "name": "ai-film-studio",
   "productName": "AI Film Studio",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "description": "Script to shot list to 3D previz to AI video prompts.",
   "main": "electron/main.cjs",
   "type": "module",
@@ -69,6 +69,7 @@
   "dependencies": {
     "cross-spawn": "^7.0.6",
     "electron-updater": "^6.8.11",
+    "fflate": "^0.8.3",
     "immer": "^10.2.0",
     "mp4-muxer": "^5.2.2",
     "webm-muxer": "^5.1.4"

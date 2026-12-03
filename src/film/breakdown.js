@@ -1,8 +1,9 @@
 // Script breakdown: story bible (characters / locations / costumes + reference needs) and shot lists.
+import { guessYears } from '../three/rig.js';
 import { uid } from '../script/parse.js';
 import { CHARACTER_COLORS, CAMERA_STYLES, COVERAGE, LENS_FEEL, SHOT_SIZES, ANGLES, MOVEMENTS, aspectValue } from './vocab.js';
 import { autoBlocking, computeCamera } from './camera.js';
-import { heightsOf } from '../three/lighting.js';
+import { heightsOf, withGround } from '../three/lighting.js';
 
 const norm = (s) => String(s || '').toUpperCase().replace(/\s+/g, ' ').trim();
 
@@ -67,6 +68,72 @@ export function recomputeRefSlots(project) {
   }
 }
 
+// What the script says about a character: their introduction ("NOOR (30s), weathered, in a long coat, climbs..."),
+// and which pronouns follow their name ("...in her hand", "His hand trembles"). Feeds the quick breakdown.
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const VERBISH = /^(?:[a-z]+[^su\s]s|is|has|was)\b/i;
+export function introOf(project, name, allNames = []) {
+  const re = new RegExp(`\\b${esc(name)}\\b`, 'i');
+  const caps = new RegExp(`\\b${esc(name.toUpperCase())}\\b`);
+  const others = allNames.filter((n) => n !== name).map((n) => new RegExp(`\\b${esc(n)}\\b`, 'i'));
+  let intro = null, fem = 0, mal = 0;
+  // pronouns that point back at the subject: she / he, his, herself / himself, and "her" + a noun ("her hand", not "hands her a cup")
+  const count = (seg) => {
+    for (const m of seg.matchAll(/\b(she|her|he|his|herself|himself)\b(\s+[\w']+)?/gi)) {
+      const w = m[1].toLowerCase();
+      if (w === 'her' && (!m[2] || /^\s+(a|an|the|some|to|in|on|at|up|down|away|back|off|out|over|and|but|with|from|as|that|this|into)$/i.test(m[2]))) continue;
+      (w === 'she' || w === 'her' || w === 'herself') ? fem++ : mal++;
+      return;
+    }
+  };
+  // sentences, without breaking at "(V.O.)", "Mr." or "Dr."
+  const DOT = '\u2024';
+  const sentencesOf = (t) => (t.replace(/\([^)]*\)/g, (x) => x.replace(/\./g, DOT)).replace(/\b(Mr|Mrs|Ms|Dr|St|Jr|Sr|Prof|Capt|Sgt|Lt)\./g, `$1${DOT}`)
+    .match(/[^.!?]+[.!?]*/g) || [t]).map((x) => x.replace(new RegExp(DOT, 'g'), '.'));
+  for (const sc of project.scenes) {
+    for (const e of sc.elements || []) {
+      if (e.type !== 'action' || !e.text) continue;
+      const sentences = sentencesOf(e.text);
+      sentences.forEach((s, k) => {
+        const at = s.search(re);
+        if (at < 0) return;
+        if (!intro && caps.test(s)) intro = s.slice(s.search(caps)).trim();
+        let seg = s.slice(at + name.length);
+        const cut = Math.min(...others.map((o) => { const i = seg.search(o); return i < 0 ? Infinity : i; }));
+        if (isFinite(cut)) seg = seg.slice(0, cut);
+        count(seg);
+        // "Elias sets the kettle down. His hand trembles." - the next sentence opens with their pronoun
+        const firstName = Math.min(at, ...others.map((o) => { const i = s.search(o); return i < 0 ? Infinity : i; }));
+        const next = sentences[k + 1];
+        if (firstName === at && !isFinite(cut) && next && /^\s*(she|her|he|his)\b/i.test(next)) count(next);
+      });
+    }
+  }
+  const gender = fem > mal ? 'female' : mal > fem ? 'male' : '';
+  let age = '', looks = [], wears = [];
+  if (intro) {
+    let rest = intro.slice(name.length);
+    const par = rest.match(/^\s*\(([^)]{1,24})\)/);
+    if (par && /\d|teen|child|old|young|age/i.test(par[1])) { age = par[1].trim(); rest = rest.slice(par[0].length); }
+    const chunks = rest.split(',').map((x) => x.trim().replace(/[.!?]+$/, '')).filter(Boolean);
+    const num = chunks[0]?.match(/^(\d{1,2}|early \d0s|mid-?\d0s|late \d0s|\d0s)$/i);
+    if (!age && num) { age = num[1]; chunks.shift(); }
+    for (const ch of chunks) {
+      if (VERBISH.test(ch) || ch.startsWith('(')) break;
+      if (/^(in|wearing|dressed in|clad in)\s/i.test(ch)) wears.push(ch.replace(/^(in|wearing|dressed in|clad in)\s+(a |an |the )?/i, ''));
+      else if (ch.split(' ').length <= 6 && !/^(and|but|then|as|who|while)\b/i.test(ch)) looks.push(ch.toLowerCase());
+    }
+  }
+  const years = guessYears(age, intro || '');
+  const who = years < 13 ? (gender === 'female' ? 'Girl' : gender === 'male' ? 'Boy' : 'Child')
+    : years < 18 ? (gender === 'female' ? 'Teenage girl' : gender === 'male' ? 'Teenage boy' : 'Teenager')
+    : gender === 'female' ? 'Woman' : gender === 'male' ? 'Man' : '';
+  const ageTxt = !age ? '' : /^\d{1,2}$/.test(age) ? `${who ? ', ' : ''}${age} years old`
+    : ` ${who && gender ? `in ${gender === 'female' ? 'her' : 'his'} ` : ''}${age.toLowerCase()}`;
+  const description = [`${who}${ageTxt}`.trim(), ...looks].filter(Boolean).join(', ');
+  return { gender, age, description: description ? description[0].toUpperCase() + description.slice(1) : '', costume: wears.join(', '), intro };
+}
+
 // Offline breakdown from the script alone
 export function heuristicBible(project) {
   const stats = new Map();
@@ -84,10 +151,12 @@ export function heuristicBible(project) {
   }
   const total = Math.max(1, project.scenes.length);
   const ranked = [...stats.entries()].sort((a, b) => b[1].lines - a[1].lines);
+  const names = ranked.map(([n]) => n);
   const chars = ranked.map(([name, s], i) => {
     const share = s.scenes.size / total;
     const role = (i < 2 && s.lines >= 3) || (share >= 0.4 && s.lines >= 1) ? 'lead' : s.lines >= 3 || s.scenes.size >= 2 || (i < 3 && s.lines >= 2) ? 'supporting' : s.lines >= 1 ? 'minor' : 'extra';
-    return { name, role, description: '', age: '', aliases: [], scenes: [...s.scenes] };
+    const io = introOf(project, name, names);
+    return { name, role, description: io.description, age: io.age, gender: io.gender, aliases: [], scenes: [...s.scenes], costumes: io.costume ? [{ name: 'Main outfit', description: io.costume }] : [] };
   });
   const locs = new Map();
   for (const sc of project.scenes) {
@@ -110,7 +179,7 @@ export function mergeBible(project, data) {
       ex = { id: uid('ch'), name: norm(c.name), color: CHARACTER_COLORS[bible.characters.length % CHARACTER_COLORS.length], refs: [], scenes: [], aliases: [] };
       bible.characters.push(ex);
     }
-    for (const k of ['role', 'description', 'age']) if (c[k] && (!ex[k] || !ex._edited)) ex[k] = c[k];
+    for (const k of ['role', 'description', 'age', 'gender']) if (c[k] && (!ex[k] || !ex._edited)) ex[k] = c[k];
     if (c.aliases) ex.aliases = [...new Set([...(ex.aliases || []), ...c.aliases.map(norm)])];
     if (c.scenes) ex.scenes = [...new Set([...(ex.scenes || []), ...toSceneIds(c.scenes)])];
     for (const co of c.costumes || []) {
@@ -195,7 +264,8 @@ export function normalizeShot(raw, project, scene, index) {
     costumes: raw.costumes || {},
   };
   const layout = project.layouts[scene.id] || { characters: {} };
-  shot.camera = computeCamera(shot, layout, aspectValue(project.direction.aspect), heightsOf(project));
+  shot.camera = computeCamera(shot, withGround(project, scene.id, layout), aspectValue(project.direction.aspect), heightsOf(project));
+  shot.lens = shot.camera.start.lens;
   return shot;
 }
 

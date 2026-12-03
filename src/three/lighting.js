@@ -4,6 +4,8 @@ import { HDRLoader } from 'three/examples/jsm/loaders/HDRLoader.js';
 import { EXRLoader } from 'three/examples/jsm/loaders/EXRLoader.js';
 import { RectAreaLightUniformsLib } from 'three/examples/jsm/lights/RectAreaLightUniformsLib.js';
 import { api } from '../api.js';
+import { terrainHeight } from './terrain.js';
+import { bodyType, characterModel } from './rig.js';
 
 let rectInit = false;
 
@@ -13,10 +15,13 @@ export const locationSet = (project, sceneId) => {
   const loc = project.bible.locations.find((l) => l.id === sc?.locationId);
   if (!loc) return null;
   const st = loc.set || {};
-  if (!loc.setModel && !st.props?.length && !st.w) return null;
-  return { ...(loc.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3.2 } : undefined, props: st.props || [] };
+  if (!loc.setModel && !st.props?.length && !st.w && !st.terrain) return null;
+  return { ...(loc.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3.2 } : undefined, props: st.props || [], terrain: st.terrain || null, backdrop: loc.backdrop || null };
 };
-export const heightsOf = (project) => Object.fromEntries(project.bible.characters.map((c) => [c.id, c.model?.height || ({ man: 1.78, woman: 1.66, tall: 1.95, heavy: 1.76, athletic: 1.82, elderly: 1.68, teen: 1.6, child: 1.2 })[c.model?.body || 'man'] || 1.75]));
+// Ground height function for a scene's location (terrain), or null on flat ground
+export const groundFor = (project, sceneId) => { const t = locationSet(project, sceneId)?.terrain; return t ? (x, z) => terrainHeight(t, x, z) : null; };
+export const withGround = (project, sceneId, layout) => { const g = groundFor(project, sceneId); return g && layout ? { ...layout, groundAt: g } : layout; };
+export const heightsOf = (project) => Object.fromEntries(project.bible.characters.map((c) => { const m = characterModel(c); return [c.id, m.height || bodyType(m.body).height]; }));
 export const sceneLighting = (project, sceneId) => project.layouts[sceneId]?.lighting || { env: { preset: project.direction.envPreset || 'look' }, lookLights: 1, lights: [] };
 
 // Procedural equirectangular environments (no downloads needed). Each draws sky, ground and light sources.

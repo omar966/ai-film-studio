@@ -4,6 +4,7 @@ import { analyzeFrame } from '../three/thumbs.js';
 import { describeMove } from '../film/camera.js';
 import { motionPhrases, layoutAt } from '../film/anim.js';
 import { describeLighting } from '../three/lighting.js';
+import { shotLayout } from '../film/setup.js';
 
 export const titleCase = (s) => String(s || '').toLowerCase().replace(/\b([a-z])/g, (m) => m.toUpperCase()).replace(/'S\b/g, "'s");
 
@@ -131,7 +132,7 @@ function lightingText(project, shot, sc) {
   const base = timePhrase(sc.time);
   const L = project.layouts[shot.sceneId]?.lighting;
   if (!L) return base.replace(/^./, (c) => c.toUpperCase());
-  const lay = layoutAt(project.layouts[shot.sceneId], shot, 0);
+  const lay = layoutAt(shotLayout(project, shot), shot, 0);
   const f = lay?.characters?.[shot.subjects?.[0]] || Object.values(lay?.characters || {})[0];
   const d = describeLighting(L.env, L.lights, f ? [f.x, 1.4, f.z] : [0, 1.4, 0], shot.camera.start.pos);
   return [base, d].filter(Boolean).join(', ').replace(/^./, (c) => c.toUpperCase());

@@ -16,6 +16,7 @@ import { buildTimeline, loadAudio, peaks, audioCtx, generateLine, attachAudio, s
 import { renderAnimatic } from '../export/animatic.js';
 import { uid } from '../script/parse.js';
 import { videoUrl } from '../ai/media.js';
+import { shotLayout } from '../film/setup.js';
 
 const fmt = (s) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
 
@@ -57,7 +58,7 @@ function Viewer({ project, tl, time, playing }) {
       s.renderer.setSize(W, H, false);
       if (!c) { s.renderer.setClearColor('#000'); s.renderer.clear(); return; }
       const shot = c.shot; const scene = project.scenes.find((x) => x.id === shot.sceneId);
-      const layout = project.layouts[shot.sceneId] || { characters: {}, props: [] };
+      const layout = shotLayout(project, shot);
       const set = locationSet(project, shot.sceneId);
       const t = Math.min(1, (c.in + (time - c.start)) / Math.max(0.01, shot.duration));
       s.world.setEnvironment({ look: lookById(project.direction.look), intExt: scene?.intExt || 'INT', time: scene?.time || 'DAY', set });

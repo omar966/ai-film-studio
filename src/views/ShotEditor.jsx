@@ -4,9 +4,11 @@ import { api } from '../api.js';
 import { Btn, Icon } from '../components/ui.jsx';
 import { MovementIcon } from '../components/Diagrams.jsx';
 import { Stage } from '../three/Stage.js';
-import { useFrame } from '../three/thumbs.js';
+import { useFrame, shotFrameArgs } from '../three/thumbs.js';
+import { frameShot } from '../film/plan.js';
 import { SHOT_SIZES, ANGLES, MOVEMENTS, LENSES, PROP_TYPES, lookById, aspectValue, lensFeel } from '../film/vocab.js';
-import { computeCamera, describeMove, autoBlocking } from '../film/camera.js';
+import { describeMove, autoBlocking } from '../film/camera.js';
+import { layoutAt } from '../film/anim.js';
 import { patchShot, reframe } from '../film/shotOps.js';
 import { buildShotItem, titleCase } from '../export/promptBuilder.js';
 import { uid } from '../script/parse.js';
@@ -16,26 +18,95 @@ import { Segmented } from '../components/ui.jsx';
 import { AnimaticDialog } from '../components/Animatic.jsx';
 import { Assistant } from '../components/Assistant.jsx';
 import { FramesPanel } from '../components/Frames.jsx';
-import { sceneLighting, locationSet, heightsOf } from '../three/lighting.js';
-import { aiBlocking } from '../ai/tasks.js';
+import { sceneLighting, locationSet } from '../three/lighting.js';
+import { aiBlocking, aiPose } from '../ai/tasks.js';
+import { mirrorPose, poseLabel } from '../three/rig.js';
 import { aiReady } from '../ai/run.js';
 import { tripoGenerate } from '../ai/tripo.js';
+import { shotLayout, blockingOf, isOwn, makeOwn, makeShared, addToCast, removeFromCast, previousShot } from '../film/setup.js';
+import { CHARACTER_COLORS } from '../film/vocab.js';
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
 function VariantThumb({ project, shot, variant, label, on, onPick }) {
-  const layout = project.layouts[shot.sceneId];
-  const aspect = aspectValue(project.direction.aspect);
-  const v = { ...shot, ...variant, movement: 'static' };
-  const cam = computeCamera(v, layout || { characters: {} }, aspect, heightsOf(project));
-  const scene = project.scenes.find((s) => s.id === shot.sceneId);
-  const set = locationSet(project, shot.sceneId);
-  const url = useFrame({ scene, layout: layout && { ...layout, lighting: sceneLighting(project, shot.sceneId) }, characters: project.bible.characters, look: lookById(project.direction.look), aspect, key: cam.start, width: 220, set });
+  // framed like the real re-frame would (same side of the action as the shot before; a still camera frames where the action lands)
+  const v = frameShot(project, { ...shot, ...variant, movement: 'static' }, previousShot(project, shot));
+  const url = useFrame(shotFrameArgs(project, v, v.anim ? 'end' : 'start', 220));
   return (
     <button className={`gi ${on ? 'on' : ''}`} onClick={onPick} title={label}>
       {url ? <img src={url} alt="" /> : <div className="svgw"><div className="spin" /></div>}
       <span>{label}</span>
     </button>
+  );
+}
+
+// Is this shot the same moment as the others (shared blocking) or its own action?
+function SetupBar({ shot, own, prev }) {
+  const toast = useStore((s) => s.toast);
+  const set = (mode) => {
+    update((d) => {
+      const s = d.shots.find((x) => x.id === shot.id);
+      if (mode === 'shared') makeShared(d, s); else makeOwn(d, s, mode === 'continue' ? 'prev' : 'scene');
+      reframe(d, s);
+    });
+    toast(mode === 'shared' ? 'This shot now shares the scene blocking' : mode === 'continue' ? `This shot starts where shot ${prev?.number} ends` : 'This shot has its own blocking now: move people freely, other shots stay as they are', 'good');
+  };
+  const from = shot.blocking?.from;
+  return (
+    <div className="card" style={{ padding: 10 }}>
+      <div className="small muted" style={{ marginBottom: 6 }}>Shot setup</div>
+      <div className="segmented" style={{ display: 'flex' }}>
+        <button className={!own ? 'on' : ''} style={{ flex: 1 }} onClick={() => own && window.confirm('Go back to the shared scene blocking? This shot\'s own positions and animation are dropped.') && set('shared')} title="Same moment as the other shared shots: only the camera is different (classic coverage)">Same setup</button>
+        <button className={own && from !== 'prev' ? 'on' : ''} style={{ flex: 1 }} onClick={() => set('own')} title="New action: this shot gets its own copy of the blocking; moving people here doesn't touch other shots">New action</button>
+        <button className={own && from === 'prev' ? 'on' : ''} style={{ flex: 1 }} disabled={!prev} onClick={() => set('continue')} title={prev ? `Own blocking that starts where shot ${prev.number} ends` : 'No earlier shot in this scene'}>Continue{prev ? ` from ${prev.number}` : ''}</button>
+      </div>
+      <div className="small dim" style={{ marginTop: 6 }}>{own ? (from === 'prev' ? `Starts where shot ${prev?.number || 'before'} ends. Changes here only affect this shot.` : 'Own blocking: changes here only affect this shot.') : 'Shares the scene blocking: moving people here moves them in every "same setup" shot of this scene.'}</div>
+    </div>
+  );
+}
+
+// Who is in this scene / shot: add, remove, create
+function CastPanel({ project, shot, own, onSelect }) {
+  const toast = useStore((s) => s.toast);
+  const [name, setName] = useState('');
+  const layout = shotLayout(project, shot);
+  const set = locationSet(project, shot.sceneId);
+  const inShot = (id) => !!layout.characters?.[id];
+  const add = (id) => update((d) => { const s = d.shots.find((x) => x.id === shot.id); addToCast(d, s, id, set); reframe(d, s); });
+  const remove = (id) => update((d) => { const s = d.shots.find((x) => x.id === shot.id); removeFromCast(d, s, id); });
+  const create = () => {
+    const n = name.trim().toUpperCase(); if (!n) return;
+    let newId = null;
+    update((d) => {
+      let c = d.bible.characters.find((x) => x.name === n);
+      if (!c) { c = { id: uid('ch'), name: n, role: 'minor', color: CHARACTER_COLORS[d.bible.characters.length % CHARACTER_COLORS.length], refs: [], scenes: [], aliases: [], refSlots: [{ id: 'face-front', label: 'Face, front' }] }; d.bible.characters.push(c); }
+      newId = c.id;
+      const s = d.shots.find((x) => x.id === shot.id); addToCast(d, s, c.id, set);
+    });
+    setName(''); toast(`${n} added${own ? ' to this shot' : ' to the scene'}`, 'good');
+  };
+  const chars = [...project.bible.characters].sort((a, b) => (inShot(b.id) ? 1 : 0) - (inShot(a.id) ? 1 : 0));
+  return (
+    <div className="col" style={{ gap: 8 }}>
+      <div className="small muted">{own ? 'Who is in THIS shot (it has its own blocking).' : 'Who is in this scene. Shared shots all see the same people; switch the shot to New action to change only this shot.'}</div>
+      {chars.map((c) => {
+        const here = inShot(c.id);
+        return (
+          <div key={c.id} className="row" style={{ flexWrap: 'nowrap', opacity: here ? 1 : 0.75 }}>
+            <span style={{ width: 10, height: 10, borderRadius: 5, background: c.color, flex: 'none' }} />
+            <span className="grow" style={{ cursor: here ? 'pointer' : 'default' }} onClick={() => here && onSelect(c.id)}>{titleCase(c.name)} <span className="small dim">{c.role}</span></span>
+            {here ? <>
+              {shot.subjects.includes(c.id) && <span className="tag good">in frame</span>}
+              <Btn sm kind="ghost danger" onClick={() => remove(c.id)}>Remove</Btn>
+            </> : <Btn sm icon="plus" onClick={() => add(c.id)}>Add</Btn>}
+          </div>
+        );
+      })}
+      <div className="row" style={{ flexWrap: 'nowrap', marginTop: 4 }}>
+        <input className="inp" placeholder="New character or extra, e.g. WAITER" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && create()} />
+        <Btn sm kind="primary" disabled={!name.trim()} onClick={create}>Add</Btn>
+      </div>
+    </div>
   );
 }
 
@@ -81,6 +152,10 @@ export default function ShotEditor() {
   const loadLibrary = useStore((s) => s.loadLibrary);
   useEffect(() => { loadLibrary(); }, []);
   const carryRef = useRef(carryTarget); carryRef.current = carryTarget;
+  const [poseEditId, setPoseEditId] = useState(null);
+  const [poseNote, setPoseNote] = useState('');
+  const [poseBusy, setPoseBusy] = useState(false);
+  const poseCb = useRef(null);
 
   // stage lifecycle
   useEffect(() => {
@@ -102,10 +177,11 @@ export default function ShotEditor() {
       },
       onLayoutChange: (layout) => {
         const id = useStore.getState().editorShotId;
-        update((d) => { const s = d.shots.find((x) => x.id === id); if (s) d.layouts[s.sceneId] = layout; });
+        update((d) => { const s = d.shots.find((x) => x.id === id); if (!s) return; const B = blockingOf(d, s); B.characters = layout.characters || {}; B.props = layout.props || []; });
       },
       onSelect: (s) => setSel(s),
       onCharKey: (cid, t, st) => setCharKeyAt(useStore.getState().editorShotId, cid, t, st),
+      onPoseChange: (cid, pose) => poseCb.current?.(cid, pose),
       onLightsChange: (lights) => { const id = useStore.getState().editorShotId; update((d) => { const s = d.shots.find((x) => x.id === id); d.layouts[s.sceneId].lighting.lights = lights; }); },
       onPickShot: (id) => openEditor(id),
       onEditKey: (k) => setEditKey(k),
@@ -115,13 +191,14 @@ export default function ShotEditor() {
       moveTargetWithCamera: () => carryRef.current,
     });
     stage.current = st;
+    window.__afsStage = st; // handy for debugging from devtools
     return () => st.dispose();
   }, []);
 
   useEffect(() => {
     if (!stage.current || !shot || !scene) return;
     stage.current.setData({
-      scene, layout: project.layouts[shot.sceneId] && { ...project.layouts[shot.sceneId], lighting: sceneLighting(project, shot.sceneId) }, characters: project.bible.characters, look, aspect, shot,
+      scene, layout: { ...shotLayout(project, shot), lighting: sceneLighting(project, shot.sceneId) }, characters: project.bible.characters, look, aspect, shot,
       otherShots: showOthers ? sceneShots.filter((s) => s.id !== shot.id) : [],
       set: locationSet(project, shot.sceneId),
     });
@@ -130,7 +207,7 @@ export default function ShotEditor() {
   useEffect(() => { stage.current?.setMain(main); }, [main]);
   useEffect(() => { stage.current?.setEditKey(editKey); }, [editKey]);
   useEffect(() => { stage.current?.setTool(tool); }, [tool]);
-  useEffect(() => { setT(0); setPlaying(false); stage.current?.pause(); stage.current?.setTime(0); setSel(null); setSelKey(null); stage.current?.select(null); }, [shotId]);
+  useEffect(() => { setT(0); setPlaying(false); stage.current?.pause(); stage.current?.setTime(0); setSel(null); setSelKey(null); stage.current?.select(null); stage.current?.stopPoseEdit(); setPoseEditId(null); }, [shotId]);
   const seek = (v) => { setT(v); setPlaying(false); stage.current?.setTime(v); };
 
   useEffect(() => {
@@ -158,11 +235,12 @@ export default function ShotEditor() {
   };
   const nav = (dir) => { const n = project.shots[idx + dir]; if (n) openEditor(n.id); };
   const pick = (patch) => patchShot(shot.id, patch);
-  const layout = project.layouts[shot.sceneId] || { characters: {}, props: [] };
+  const layout = shotLayout(project, shot);
   const sceneChars = Object.keys(layout.characters || {});
+  const own = isOwn(shot);
+  const prev = previousShot(project, shot);
   const addProp = (type, modelId) => update((d) => {
-    const L = d.layouts[shot.sceneId] || (d.layouts[shot.sceneId] = { characters: {}, props: [] });
-    L.props = L.props || [];
+    const L = blockingOf(d, d.shots.find((x) => x.id === shot.id));
     const tg = shot.camera.start.target;
     L.props.push({ id: uid('pr'), type, ...(modelId ? { modelId, size: 1.5 } : {}), x: +(tg[0] + (Math.random() - 0.5) * 2).toFixed(2), z: +(tg[2] - 1.5).toFixed(2), rot: 0, scale: 1 });
   });
@@ -181,12 +259,21 @@ export default function ShotEditor() {
   };
   const setCharPose = (id, pose) => {
     if (autoKey || shot.anim?.[id]?.length) { setCharKeyAt(shot.id, id, t, { pose }); return; }
-    update((d) => { const c = d.layouts[shot.sceneId]?.characters?.[id]; if (c) c.pose = pose; });
+    update((d) => { const c = blockingOf(d, d.shots.find((x) => x.id === shot.id)).characters[id]; if (c) c.pose = pose; });
   };
-  const setPropSize = (id, size) => update((d) => { const p = d.layouts[shot.sceneId]?.props?.find((x) => x.id === id); if (p) p.size = size; });
-  function removeProp(id) { update((d) => { const L = d.layouts[shot.sceneId]; L.props = L.props.filter((p) => p.id !== id); }); setSel(null); stage.current.select(null); }
+  poseCb.current = (id, pose) => setCharPose(id, pose);
+  const poseChar = poseEditId || (sel?.kind === 'character' ? sel.id : null);
+  const togglePoseEdit = (id) => { if (poseEditId) { stage.current?.stopPoseEdit(); setPoseEditId(null); } else if (stage.current?.startPoseEdit(id)) setPoseEditId(id); else toast('This model has no rig, so it cannot be posed by hand.', 'info'); };
+  const runPoseAI = async (mode) => {
+    setPoseBusy(true);
+    try { const pose = await aiPose(shot.id, poseChar, t, { mode, note: poseNote }); setCharPose(poseChar, pose); toast(`Pose: ${pose.label}`, 'good'); if (mode === 'describe') setPoseNote(''); }
+    catch (e) { toast(e.message, 'error'); }
+    setPoseBusy(false);
+  };
+  const setPropSize = (id, size) => update((d) => { const p = blockingOf(d, d.shots.find((x) => x.id === shot.id)).props.find((x) => x.id === id); if (p) p.size = size; });
+  function removeProp(id) { update((d) => { const L = blockingOf(d, d.shots.find((x) => x.id === shot.id)); L.props = L.props.filter((p) => p.id !== id); }); setSel(null); stage.current.select(null); }
   const rotateSel = (deg) => update((d) => {
-    const L = d.layouts[shot.sceneId];
+    const L = blockingOf(d, d.shots.find((x) => x.id === shot.id));
     const o = sel.kind === 'character' ? L.characters[sel.id] : L.props.find((p) => p.id === sel.id);
     if (o) o.rot = +((o.rot || 0) + (deg * Math.PI) / 180).toFixed(4);
   });
@@ -229,7 +316,7 @@ export default function ShotEditor() {
                 <Btn sm kind="ai" icon="sparkle" disabled={blocking || !aiReady()} onClick={runBlocking} title={aiReady() ? 'AI places the characters (with poses) and props from the scene text' : 'Set up an AI engine in Settings'}>{blocking ? 'Blocking...' : 'AI blocking'}</Btn>
                 <Btn sm kind={showOthers ? 'on' : ''} onClick={() => setShowOthers(!showOthers)} title="Show the other shots of this scene as grey cameras (click one to jump to it)">Other cameras</Btn>
                 <Btn sm kind={carryTarget ? 'on' : ''} onClick={() => setCarryTarget(!carryTarget)} title="When you drag the camera, its look-at point moves with it">Carry aim</Btn>
-                <Btn sm onClick={() => window.confirm('Reset the blocking of this scene?') && update((d) => { d.layouts[shot.sceneId].characters = autoBlocking(Object.keys(d.layouts[shot.sceneId].characters)); for (const s of d.shots.filter((x) => x.sceneId === shot.sceneId)) reframe(d, s); })}>Reset blocking</Btn>
+                <Btn sm onClick={() => window.confirm(own ? 'Reset the blocking of this shot?' : 'Reset the shared blocking of this scene?') && update((d) => { const s0 = d.shots.find((x) => x.id === shot.id); const B = blockingOf(d, s0); B.characters = autoBlocking(Object.keys(B.characters)); for (const s of own ? [s0] : d.shots.filter((x) => x.sceneId === shot.sceneId && !isOwn(x))) reframe(d, s); })}>Reset blocking</Btn>
               </>}
             </div>
             {tripoText !== null && (
@@ -268,13 +355,26 @@ export default function ShotEditor() {
         </div>
 
         <div className="side2">
-          <Segmented value={tab} onChange={setTab} options={[{ id: 'chat', label: 'Assistant' }, { id: 'shot', label: 'Shot' }, { id: 'direct', label: 'Direct' }, { id: 'light', label: 'Light' }, { id: 'frames', label: 'Frames' }]} />
-          {sel?.kind === 'character' && project.bible.characters.find((c) => c.id === sel.id) && (
-            <Section title={`Pose: ${selName}`} right={<Btn sm kind="ghost" icon="close" onClick={() => { setSel(null); stage.current.select(null); }} />}>
-              <PoseGallery character={project.bible.characters.find((c) => c.id === sel.id)} pose={layout.characters[sel.id]?.pose || 'stand'} onPick={(p) => setCharPose(sel.id, p)} />
-              <p className="small dim" style={{ margin: '6px 0 0' }}>{autoKey || shot.anim?.[sel.id]?.length ? `Sets a pose key at ${(t * shot.duration).toFixed(1)}s.` : 'Applies to the whole scene (turn on Animate to key it instead).'} Poses go into the prompt.</p>
+          <SetupBar shot={shot} own={own} prev={prev} />
+          <Segmented value={tab} onChange={setTab} options={[{ id: 'cast', label: 'Cast' }, { id: 'chat', label: 'Assistant' }, { id: 'shot', label: 'Shot' }, { id: 'direct', label: 'Direct' }, { id: 'light', label: 'Light' }, { id: 'frames', label: 'Frames' }]} />
+          {poseChar && project.bible.characters.find((c) => c.id === poseChar) && layout.characters[poseChar] && (
+            <Section title={`Pose: ${titleCase(project.bible.characters.find((c) => c.id === poseChar).name)}`} right={<Btn sm kind="ghost" icon="close" onClick={() => { stage.current?.stopPoseEdit(); setPoseEditId(null); setSel(null); stage.current.select(null); }} />}>
+              <div className="row" style={{ marginBottom: 8 }}>
+                <Btn sm kind={poseEditId ? 'primary' : ''} onClick={() => togglePoseEdit(poseChar)} title="Drag the coloured handles on hands, feet, head and chest">{poseEditId ? '✓ Done posing' : '✋ Pose by hand'}</Btn>
+                <Btn sm onClick={() => setCharPose(poseChar, mirrorPose(layoutAt(layout, shot, t).characters[poseChar]?.pose || 'stand'))}>Mirror</Btn>
+                <Btn sm kind="ai" icon="sparkle" disabled={poseBusy || !aiReady()} onClick={() => runPoseAI('enhance')}>{poseBusy ? 'Posing...' : 'Enhance pose'}</Btn>
+              </div>
+              <div className="row" style={{ marginBottom: 8, flexWrap: 'nowrap' }}>
+                <input className="inp" placeholder="Describe a pose, e.g. 'hands on head in despair'" value={poseNote} onChange={(e) => setPoseNote(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && poseNote.trim() && runPoseAI('describe')} />
+                <Btn sm kind="ai" disabled={poseBusy || !poseNote.trim() || !aiReady()} onClick={() => runPoseAI('describe')}>Make it</Btn>
+              </div>
+              {poseEditId && <p className="small" style={{ margin: '0 0 8px', color: 'var(--accent)' }}>Click a handle (cyan = left side, pink = right, yellow = head, green = chest) and drag it. Elbows and knees bend naturally.</p>}
+              <div className="small muted" style={{ marginBottom: 6 }}>Now: {poseLabel(layoutAt(layout, shot, t).characters[poseChar]?.pose || 'stand')}</div>
+              <PoseGallery character={project.bible.characters.find((c) => c.id === poseChar)} pose={layout.characters[poseChar]?.pose || 'stand'} onPick={(p) => setCharPose(poseChar, p)} />
+              <p className="small dim" style={{ margin: '6px 0 0' }}>{autoKey || shot.anim?.[sel.id]?.length ? `Sets a pose key at ${(t * shot.duration).toFixed(1)}s.` : own ? 'Applies to this shot only (it has its own blocking).' : 'Applies to every shot sharing the scene blocking. Make this shot independent above to change only this shot.'} Poses go into the prompt.</p>
             </Section>
           )}
+          {tab === 'cast' && <CastPanel project={project} shot={shot} own={own} onSelect={(id) => stage.current?.select({ kind: 'character', id })} />}
           {tab === 'chat' && <Assistant shot={shot} t={t} />}
           {tab === 'frames' && <FramesPanel shot={shot} />}
           {tab === 'direct' && <DirectPanel shot={shot} project={project} />}

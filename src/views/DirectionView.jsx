@@ -4,7 +4,7 @@ import { Btn, Chips, Segmented, Icon } from '../components/ui.jsx';
 import { MovementIcon } from '../components/Diagrams.jsx';
 import { LOOKS, GENRES, ASPECTS, CAMERA_STYLES, COVERAGE, PACING, LENS_FEEL, TEXTURES, lookById, aspectValue } from '../film/vocab.js';
 import { computeCamera, autoBlocking } from '../film/camera.js';
-import { useFrame } from '../three/thumbs.js';
+import { useFrame, lookbookArgs, lightingPreviewArgs } from '../three/thumbs.js';
 import { aiSuggestDirection } from '../ai/tasks.js';
 import { aiReady, canSee } from '../ai/run.js';
 import { api } from '../api.js';
@@ -96,6 +96,19 @@ export function useDemo(project) {
   };
 }
 
+function LookFrame({ look, close, width = 320 }) {
+  const url = useFrame(lookbookArgs(look, { width, close }));
+  return url ? <img src={url} alt="" /> : <div className="spin" />;
+}
+export function EnvFrame({ env, look, width = 220 }) {
+  const url = useFrame(lightingPreviewArgs({ env, look, width }));
+  return url ? <img src={url} alt="" /> : <div className="spin" />;
+}
+// What a look does to the light, in a few words, so the card says what you are seeing
+const keyWords = (l) => { const a = l.keyAz ?? 35; return a >= 140 ? 'backlit' : a >= 105 ? 'three-quarter back light' : a >= 60 ? 'hard side light' : a >= 25 ? 'angled key' : 'frontal, even light'; };
+const gradeWords = (l) => { const g = l.grade || ''; const w = []; if (/grayscale\(1\)/.test(g)) w.push('black and white'); else if (/saturate\(0\.[0-6]/.test(g)) w.push('desaturated'); else if (/saturate\(1\.[3-9]/.test(g)) w.push('saturated'); if (/contrast\(1\.[2-9]/.test(g)) w.push('high contrast'); else if (/contrast\(0\.[0-9]/.test(g)) w.push('soft contrast'); if (/sepia/.test(g)) w.push('warm'); if (/hue-rotate\(-/.test(g)) w.push('cool'); return w; };
+export const lookSummary = (l) => [keyWords(l), ...gradeWords(l), (l.haze || 0) >= 0.4 ? 'hazy' : ''].filter(Boolean).join(' · ');
+
 export function DemoFrame({ demo, look, aspect = 16 / 9, size = 'MWS', lens = 35, angle = 'eye', width = 320 }) {
   const shot = { size, lens, angle, movement: 'static', subjects: [] };
   const cam = computeCamera(shot, demo.layout, aspect);
@@ -122,6 +135,8 @@ export default function DirectionView() {
   const look = lookById(d.look);
   const aspect = aspectValue(d.aspect);
   const [busy, setBusy] = useState(false);
+  const [lookOn, setLookOn] = useState('lookbook');
+  const ownScene = demo.scene.id !== 'demo';
   const set = (k, v) => update((p) => { p.direction[k] = v; p.direction.answered = true; });
 
   const suggest = async () => {
@@ -150,20 +165,31 @@ export default function DirectionView() {
         <Chips multi options={GENRES} value={d.genres} onChange={(v) => set('genres', v)} />
       </Q>
 
-      <Q n="2" title="Pick the look" hint="Each option is your own scene lit in that style. It sets the palette, lighting and grade.">
-        <div className="opts">
+      <Q n="2" title="Pick the look" hint="Every card is the same little scene, so you can compare: the direction of the light, the colors, the haze and the grade. It sets the previz lighting and is written into every prompt.">
+        <div className="row" style={{ marginBottom: 10 }}>
+          <span className="small muted">Show the looks on</span>
+          <Segmented value={lookOn} onChange={setLookOn} options={[{ id: 'lookbook', label: 'Two people, wide' }, { id: 'close', label: 'Close on a face' }, ...(ownScene ? [{ id: 'mine', label: 'My first scene' }] : [])]} />
+        </div>
+        <div className="opts" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))' }}>
           {[...(d.palette?.length ? [lookFromPalette(d.palette, d.customLookPrompt)] : []), ...LOOKS].map((l) => (
             <button key={l.id} className={`opt ${d.look === l.id ? 'on' : ''}`} onClick={() => set('look', l.id)}>
-              <div className="vis"><DemoFrame demo={demo} look={l} aspect={16 / 9} /></div>
+              <div className="vis">{lookOn === 'mine' && ownScene ? <DemoFrame demo={demo} look={l} aspect={16 / 9} /> : <LookFrame look={l} close={lookOn === 'close'} />}</div>
               <div className="swatches">{l.palette.map((c) => <i key={c} style={{ background: c }} />)}</div>
-              <div className="meta"><b>{l.name}</b><span>{l.prompt.split(',').slice(0, 2).join(',')}</span></div>
+              <div className="meta"><b>{l.name}</b><span style={{ color: 'var(--text)', opacity: 0.8 }}>{lookSummary(l)}</span><span style={{ display: 'block', marginTop: 2 }}>{l.prompt.split(',').slice(0, 2).join(',')}</span></div>
             </button>
           ))}
         </div>
       </Q>
 
-      <Q n="2b" title="Lighting environment" hint="The default light and sky for every scene. Scenes can override it in the 3D editor's Light tab.">
-        <Chips options={ENV_PRESETS.map((e) => ({ id: e.id, label: e.label, hint: e.phrase || e.hint }))} value={d.envPreset || 'look'} onChange={(v) => set('envPreset', v)} />
+      <Q n="2b" title="Lighting environment" hint="The default sky and light for every scene. The grey ball shows the light's softness and direction, the mirror ball shows what surrounds the scene. Scenes can override it in the 3D editor's Light tab.">
+        <div className="opts sm" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))' }}>
+          {ENV_PRESETS.map((e) => (
+            <button key={e.id} className={`opt ${(d.envPreset || 'look') === e.id ? 'on' : ''}`} onClick={() => set('envPreset', e.id)} title={e.phrase || e.hint}>
+              <div className="vis" style={{ aspectRatio: '4 / 3' }}><EnvFrame env={e.id} look={look} /></div>
+              <div className="meta"><b>{e.label}</b><span>{e.phrase || e.hint}</span></div>
+            </button>
+          ))}
+        </div>
       </Q>
 
       <Q n="3" title="Frame shape">

@@ -34,15 +34,16 @@ function Generation() {
     <div className="col" style={{ gap: 12 }}>
       <div className="card small muted">Optional connectors that use your own accounts. Keys are stored encrypted on this computer and only sent to that service. You pay the provider directly.</div>
       <div className="card col" style={{ gap: 10 }}>
-        <h3 style={{ margin: 0 }}>Images: first-frame stills, model sheets, missing references</h3>
+        <h3 style={{ margin: 0 }}>Images: first-frame stills, location backdrops, model sheets, missing references</h3>
         <div className="row">
           <select className="inp" style={{ width: 290 }} value={m.image.provider} onChange={(e) => set('image', { provider: e.target.value, model: '' })}>
-            <option value="gemini">Google Gemini image (best with references)</option><option value="openai">OpenAI gpt-image</option><option value="seedream">Seedream (BytePlus ModelArk)</option>
+            <option value="gemini">Google Gemini image (best with references)</option><option value="openai">ChatGPT images (OpenAI gpt-image)</option><option value="seedream">Seedream (BytePlus ModelArk)</option>
           </select>
           <input className="inp" style={{ width: 260 }} placeholder="Model (leave empty for the default)" value={m.image.model} onChange={(e) => set('image', { model: e.target.value })} />
         </div>
         <KeyRow name="gemini" label="Google Gemini" url="https://aistudio.google.com/apikey" />
-        <KeyRow name="openai" label="OpenAI" url="https://platform.openai.com/api-keys" hint="sk-..." />
+        <KeyRow name="openai" label="OpenAI (ChatGPT)" url="https://platform.openai.com/api-keys" hint="sk-..." />
+        <p className="small dim" style={{ margin: 0 }}>ChatGPT images need an OpenAI API key (platform.openai.com). A ChatGPT Plus subscription alone does not include API access.</p>
       </div>
       <div className="card col" style={{ gap: 10 }}>
         <h3 style={{ margin: 0 }}>Video: generate Seedance takes inside the app</h3>
@@ -64,6 +65,20 @@ function Generation() {
         </div>
         <KeyRow name="elevenlabs" label="ElevenLabs" url="https://elevenlabs.io/app/settings/api-keys" />
       </div>
+    </div>
+  );
+}
+
+function SketchfabAccount() {
+  const toast = useStore((s) => s.toast);
+  const [who, setWho] = useState(null);
+  const test = async () => { try { const me = await api.sketchfab.me(); setWho(me.displayName || me.username); toast(`Connected to Sketchfab as ${me.displayName || me.username}`, 'good'); } catch (e) { setWho(null); toast(e.message, 'error'); } };
+  return (
+    <div className="card col" style={{ gap: 8 }}>
+      <h3 style={{ margin: 0 }}>Sketchfab</h3>
+      <p className="small muted" style={{ margin: 0 }}>Connect your account to use free, downloadable Sketchfab models as set pieces and locations. Get your API token at sketchfab.com, Settings, Password & API. Models are Creative Commons: the app keeps each author and licence and writes them to credits.txt when you export.</p>
+      <KeyRow name="sketchfab" label="Sketchfab API token" url="https://sketchfab.com/settings/password" />
+      <div className="row"><Btn sm onClick={test}>Test connection</Btn>{who && <span className="tag good">{who}</span>}</div>
     </div>
   );
 }
@@ -114,6 +129,7 @@ function Models3D() {
           </>
         )}
       </div>
+      {api.sketchfab && <SketchfabAccount />}
       <div className="card">
         <div className="row" style={{ marginBottom: 8 }}>
           <h3 className="grow" style={{ margin: 0 }}>Model library ({library.length})</h3>
@@ -128,7 +144,7 @@ function Models3D() {
             <select className="inp" style={{ width: 130 }} value={m.kind} onChange={async (e) => { await api.updateModel(m.id, { kind: e.target.value }); loadLibrary(); }}>
               <option value="character">Character</option><option value="set">Set / prop</option>
             </select>
-            <span className="tag">{m.source === 'tripo' ? 'Tripo' : 'Upload'}</span>
+            <span className="tag" title={m.sketchfab ? `${m.sketchfab.author} · ${m.sketchfab.license}` : ''}>{m.source === 'tripo' ? 'Tripo' : m.source === 'sketchfab' ? `Sketchfab · ${m.sketchfab?.license || ''}` : 'Upload'}</span>
             <span className="small dim">{m.ext?.toUpperCase()} · {((m.size || 0) / 1048576).toFixed(1)} MB{m.rigged === false ? ' · no rig' : ''}</span>
             <div className="grow" />
             <Btn sm kind="ghost danger" icon="trash" onClick={async () => { if (window.confirm(`Delete ${m.name} from the library?`)) { await api.deleteModel(m.id); forget(m.id); loadLibrary(); } }} />

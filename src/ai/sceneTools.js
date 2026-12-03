@@ -4,9 +4,12 @@
 import { update } from '../store.js';
 import { POSES } from '../three/rig.js';
 import { ENV_PRESETS, LIGHT_SETUPS, LIGHT_TYPES, buildSetup, heightsOf, locationSet } from '../three/lighting.js';
-import { layoutAt, framingLayout, cameraKeys } from '../film/anim.js';
-import { computeCamera, describeMove } from '../film/camera.js';
-import { SHOT_SIZES, ANGLES, MOVEMENTS, PROP_TYPES, aspectValue } from '../film/vocab.js';
+import { describeTerrain } from '../three/terrain.js';
+import { layoutAt, cameraKeys } from '../film/anim.js';
+import { describeMove } from '../film/camera.js';
+import { shotLayout, blockingOf, makeOwn, makeShared, addToCast, removeFromCast, isOwn } from '../film/setup.js';
+import { frameShot } from '../film/plan.js';
+import { SHOT_SIZES, ANGLES, MOVEMENTS, PROP_TYPES } from '../film/vocab.js';
 
 const deg = (r) => Math.round(((r || 0) * 180) / Math.PI);
 const r2 = (n) => Math.round(n * 100) / 100;
@@ -18,6 +21,7 @@ export const TOOL_DOCS = `TOOLS (call any number, in order). "at" is a time in s
 - clear_animation {name}                           remove a character's keyframes
 - add_character {name, x, z, facing?, pose?}       bring a character from the story bible into the scene
 - remove_character {name}
+- setup {mode}   "shared" = same blocking as the scene (only the camera changes), "own" = this shot gets its own blocking (new action), "continue" = own blocking that starts where the previous shot ended. Use "own"/"continue" BEFORE moving people for a new action, so other shots are not changed.
 - camera {size?, angle?, movement?, lens?, subjects?: [names]}   re-frame with film language (sizes ${SHOT_SIZES.map((s) => s.id).join(' ')}; angles ${ANGLES.map((a) => a.id).join(' ')}; moves ${MOVEMENTS.filter((m) => m.id !== 'keyframed').map((m) => m.id).join(' ')})
 - camera_key {at, pos: [x,y,z], target: [x,y,z], lens?}   exact camera keyframe
 - clear_camera_keys {}
@@ -32,16 +36,17 @@ export const TOOL_DOCS = `TOOLS (call any number, in order). "at" is a time in s
 
 export function sceneState(project, shot, t = 0) {
   const scene = project.scenes.find((s) => s.id === shot.sceneId);
-  const layout = project.layouts[shot.sceneId] || { characters: {}, props: [] };
+  const layout = shotLayout(project, shot);
   const L = layoutAt(layout, shot, t);
   const H = heightsOf(project);
   const loc = locationSet(project, shot.sceneId);
   const name = (id) => project.bible.characters.find((c) => c.id === id)?.name || id;
-  const lighting = layout.lighting || {};
+  const lighting = project.layouts[shot.sceneId]?.lighting || {};
   return {
     scene: `${scene.number}. ${scene.heading}`,
-    room: scene.intExt.startsWith('EXT') ? 'exterior (open ground)' : `interior ${loc?.room?.w || 14} x ${loc?.room?.d || 14} m, walls at x=±${(loc?.room?.w || 14) / 2}, z=-${(loc?.room?.d || 14) / 2} (the +z side is open toward the camera)`,
+    room: scene.intExt.startsWith('EXT') ? `exterior${loc?.terrain ? `: ${describeTerrain(loc.terrain)}` : ' (flat open ground)'}` : `interior ${loc?.room?.w || 14} x ${loc?.room?.d || 14} m, walls at x=±${(loc?.room?.w || 14) / 2}, z=-${(loc?.room?.d || 14) / 2} (the +z side is open toward the camera)`,
     location_set: (loc?.props || []).map((p) => `${p.type} at x=${r2(p.x)} z=${r2(p.z)} facing=${deg(p.rot)}`),
+    setup: isOwn(shot) ? 'own blocking (this shot has its own positions, independent of the other shots)' : 'shared (same blocking as the other shared shots of this scene; moving people here moves them in those shots too)',
     shot: { number: shot.number, duration: shot.duration, size: shot.size, angle: shot.angle, movement: shot.movement, lens: shot.lens, subjects: shot.subjects.map(name), action: shot.action, playhead_seconds: r2(t * shot.duration) },
     camera: { keys: cameraKeys(shot.camera).map((k) => ({ at: r2(k.t * shot.duration), pos: k.pos.map(r2), target: k.target.map(r2), lens: Math.round(k.lens) })) },
     characters: Object.entries(L.characters || {}).map(([id, c]) => ({
@@ -59,21 +64,21 @@ export function applyTools(shotId, calls, tNow = 0) {
   const log = [];
   update((d) => {
     const s = d.shots.find((x) => x.id === shotId);
-    const Lay = d.layouts[s.sceneId] || (d.layouts[s.sceneId] = { characters: {}, props: [] });
-    Lay.props = Lay.props || [];
+    const SceneL = d.layouts[s.sceneId] || (d.layouts[s.sceneId] = { characters: {}, props: [] });
+    let Lay = blockingOf(d, s);
     const ch = (n) => d.bible.characters.find((c) => c.name.toUpperCase() === String(n || '').toUpperCase());
     const tn = (at) => Math.max(0, Math.min(1, (Number(at) || 0) / Math.max(0.1, s.duration)));
-    const posOf = (id, t) => layoutAt(Lay, s, t).characters[id];
+    const posOf = (id, t) => layoutAt(shotLayout(d, s), s, t).characters[id];
     const face = (f, from, t) => {
       if (f == null || f === '') return undefined;
       if (typeof f === 'number' || /^-?\d/.test(String(f))) return (Number(f) * Math.PI) / 180;
       const o = ch(f); const p = o && posOf(o.id, t);
       return p && from ? Math.atan2(p.x - from.x, p.z - from.z) : undefined;
     };
-    const setLighting = () => (Lay.lighting = Lay.lighting || { env: { preset: d.direction.envPreset || 'look' }, lookLights: 1, lights: [] });
+    const setLighting = () => (SceneL.lighting = SceneL.lighting || { env: { preset: d.direction.envPreset || 'look' }, lookLights: 1, lights: [] });
     const upsertKey = (id, t, patch) => {
       s.anim = s.anim || {};
-      const base = Lay.characters[id];
+      const base = Lay.characters[id] || posOf(id, 0);
       const keys = s.anim[id] || (s.anim[id] = []);
       if (!keys.length && t > 0.02) keys.push({ t: 0, x: base.x, z: base.z, rot: base.rot || 0, pose: base.pose || 'stand' });
       const cur = posOf(id, t);
@@ -96,7 +101,12 @@ export function applyTools(shotId, calls, tNow = 0) {
             if (s.anim?.[c.id]?.length) delete s.anim[c.id];
             log.push(`✓ ${tool === 'add_character' ? 'added' : 'moved'} ${c.name}`); reframeNeeded = true; break;
           }
-          case 'remove_character': { const c = ch(a.name); if (c) { delete Lay.characters[c.id]; if (s.anim) delete s.anim[c.id]; s.subjects = s.subjects.filter((x) => x !== c.id); log.push(`✓ removed ${c.name}`); } break; }
+          case 'remove_character': { const c = ch(a.name); if (c) { removeFromCast(d, s, c.id); log.push(`✓ removed ${c.name}`); } break; }
+          case 'setup': {
+            if (a.mode === 'shared') makeShared(d, s); else makeOwn(d, s, a.mode === 'continue' ? 'prev' : 'scene');
+            Lay = blockingOf(d, s);
+            log.push(`✓ shot is now ${a.mode === 'shared' ? 'sharing the scene blocking' : a.mode === 'continue' ? 'continuing from the previous shot' : 'independent (own blocking)'}`); reframeNeeded = true; break;
+          }
           case 'pose': {
             const c = ch(a.name); if (!c || !Lay.characters[c.id]) throw new Error(`${a.name} is not in the scene`);
             if (!POSES.some((p) => p.id === a.pose)) throw new Error(`unknown pose ${a.pose}`);
@@ -126,16 +136,16 @@ export function applyTools(shotId, calls, tNow = 0) {
           case 'clear_camera_keys': s.camera.mid = []; s.movement = describeMove(s.camera); log.push('✓ camera keys cleared'); break;
           case 'shot': if (a.duration) s.duration = Math.max(1, Math.round(Number(a.duration))); if (a.action) s.action = String(a.action); log.push('✓ shot updated'); break;
           case 'add_prop': {
-            if (!PROP_TYPES.some((p) => p.id === a.type)) throw new Error(`unknown prop ${a.type}`);
+            if (a.type !== 'model' && !PROP_TYPES.some((p) => p.id === a.type)) throw new Error(`unknown prop ${a.type}`);
             const id = Math.random().toString(36).slice(2, 9);
-            Lay.props.push({ id, type: a.type, x: r2(Number(a.x) || 0), z: r2(Number(a.z) || 0), rot: +(((Number(a.facing) || 0) * Math.PI) / 180).toFixed(4), scale: 1 });
+            Lay.props.push({ id, type: a.type, ...(a.type === 'model' ? { modelId: a.modelId, size: Math.max(0.2, Number(a.size) || 1.5), label: a.label } : {}), x: r2(Number(a.x) || 0), z: r2(Number(a.z) || 0), rot: +(((Number(a.facing) || 0) * Math.PI) / 180).toFixed(4), scale: 1 });
             log.push(`✓ added ${a.type} (${id})`); break;
           }
           case 'move_prop': { const p = Lay.props.find((x) => x.id === a.id); if (!p) throw new Error(`no prop ${a.id}`); if (a.x != null) p.x = r2(Number(a.x)); if (a.z != null) p.z = r2(Number(a.z)); if (a.facing != null) p.rot = +((Number(a.facing) * Math.PI) / 180).toFixed(4); log.push(`✓ moved ${p.type}`); break; }
           case 'remove_prop': Lay.props = Lay.props.filter((x) => x.id !== a.id); log.push('✓ prop removed'); break;
           case 'environment': { const l = setLighting(); l.env = { ...(l.env || {}), ...Object.fromEntries(Object.entries({ preset: a.preset, intensity: a.intensity, rotation: a.rotation, exposure: a.exposure, background: a.background }).filter(([, v]) => v != null)) }; log.push(`✓ environment ${l.env.preset}`); break; }
           case 'lighting_setup': {
-            const l = setLighting(); const L0 = layoutAt(Lay, s, 0);
+            const l = setLighting(); const L0 = layoutAt(shotLayout(d, s), s, 0);
             const f = L0.characters[s.subjects[0]] || Object.values(L0.characters)[0] || { x: 0, z: 0 };
             const b = buildSetup(a.setup, [f.x, 1.4, f.z], s.camera.start.pos); l.lights = b.lights; l.lookLights = b.lookLights; log.push(`✓ ${a.setup} lighting`); break;
           }
@@ -155,9 +165,8 @@ export function applyTools(shotId, calls, tNow = 0) {
       } catch (e) { log.push(`✗ ${tool}: ${e.message}`); }
     }
     if (reframeNeeded === 'force' || (reframeNeeded && !(s.camera.mid || []).length && s.movement !== 'keyframed')) {
-      const f = framingLayout(Lay, s);
       const mid = s.camera.mid;
-      s.camera = computeCamera(f.shot, f.layout, aspectValue(d.direction.aspect), heightsOf(d));
+      frameShot(d, s);
       if (reframeNeeded !== 'force' && mid?.length) s.camera.mid = mid;
     }
   });

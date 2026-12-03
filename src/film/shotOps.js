@@ -1,15 +1,11 @@
 const clone = (x) => (x == null ? x : JSON.parse(JSON.stringify(x)));
 import { update } from '../store.js';
-import { computeCamera } from './camera.js';
-import { aspectValue } from './vocab.js';
 import { renumberShots, ensureLayout, normalizeShot } from './breakdown.js';
 import { uid } from '../script/parse.js';
-import { framingLayout } from './anim.js';
-import { heightsOf } from '../three/lighting.js';
+import { frameShot } from './plan.js';
 
 export function reframe(d, shot) {
-  const f = framingLayout(d.layouts[shot.sceneId] || { characters: {} }, shot);
-  shot.camera = computeCamera(f.shot, f.layout, aspectValue(d.direction.aspect), heightsOf(d));
+  frameShot(d, shot);
 }
 
 // Change shot fields; film-language fields re-frame the camera.

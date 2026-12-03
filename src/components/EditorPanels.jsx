@@ -6,11 +6,24 @@ import { Btn, Icon } from './ui.jsx';
 import { sampleCamera } from '../film/camera.js';
 import { sampleCharacter, cameraKeys, layoutAt } from '../film/anim.js';
 import { ENV_PRESETS, LIGHT_TYPES, LIGHT_SETUPS, buildSetup } from '../three/lighting.js';
-import { aiDirectShot, aiBlocking } from '../ai/tasks.js';
+import { aiDirectShot, aiBlocking, aiInbetweens } from '../ai/tasks.js';
 import { aiReady, canSee } from '../ai/run.js';
 import { prepImage, filesToImages } from '../script/importer.js';
 import { titleCase } from '../export/promptBuilder.js';
 import { uid } from '../script/parse.js';
+import { shotLayout, blockingOf } from '../film/setup.js';
+import { useFrame, lightingPreviewArgs } from '../three/thumbs.js';
+import { lookById } from '../film/vocab.js';
+
+// Rendered previews so you see what an environment or a lighting setup does before choosing it
+function EnvThumb({ env, look }) {
+  const url = useFrame(lightingPreviewArgs({ env, look, width: 160 }));
+  return url ? <img src={url} alt="" style={{ aspectRatio: '4 / 3' }} /> : <div className="svgw" style={{ aspectRatio: '4 / 3' }}><div className="spin" /></div>;
+}
+function SetupThumb({ setup }) {
+  const url = useFrame(lightingPreviewArgs({ setup, buildSetup, width: 160 }));
+  return url ? <img src={url} alt="" style={{ aspectRatio: '4 / 3' }} /> : <div className="svgw" style={{ aspectRatio: '4 / 3' }}><div className="spin" /></div>;
+}
 
 const near = (a, b) => Math.abs(a - b) < 0.02;
 const cleanKey = (k) => ({ pos: k.pos.map((n) => +n.toFixed(3)), target: k.target.map((n) => +n.toFixed(3)), lens: Math.round(k.lens * 10) / 10, roll: k.roll || 0 });
@@ -38,7 +51,7 @@ export function addCameraKey(shotId, t) {
 export function setCharKeyAt(shotId, charId, t, patch) {
   update((d) => {
     const s = d.shots.find((x) => x.id === shotId);
-    const base = d.layouts[s.sceneId]?.characters?.[charId] || { x: 0, z: 0, rot: 0, pose: 'stand' };
+    const base = shotLayout(d, s).characters?.[charId] || { x: 0, z: 0, rot: 0, pose: 'stand' };
     s.anim = s.anim || {};
     const keys = s.anim[charId] || [];
     const cur = sampleCharacter(base, keys, t, s.duration);
@@ -66,7 +79,7 @@ function Diamond({ t, color, on, onPick, onDrag, title }) {
 }
 
 export function Timeline({ shot, project, t, setT, autoKey, setAutoKey, playing, togglePlay, selKey, setSelKey, onPickChar }) {
-  const layout = project.layouts[shot.sceneId] || { characters: {} };
+  const layout = shotLayout(project, shot);
   const chars = Object.keys(layout.characters || {}).map((id) => project.bible.characters.find((c) => c.id === id)).filter(Boolean);
   const [drag, setDrag] = useState(null);
   const trackClick = (e) => { const r = e.currentTarget.getBoundingClientRect(); setT(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))); };
@@ -87,11 +100,14 @@ export function Timeline({ shot, project, t, setT, autoKey, setAutoKey, playing,
     update((d) => {
       const s = d.shots.find((x) => x.id === shot.id);
       if (selKey.track === 'cam' && selKey.mid != null) s.camera.mid.splice(selKey.mid, 1);
-      if (selKey.track !== 'cam') { s.anim[selKey.track].splice(selKey.i, 1); if (s.anim[selKey.track].length < 2) { const k = s.anim[selKey.track][0]; if (k) { const L = d.layouts[s.sceneId].characters[selKey.track]; Object.assign(L, { x: k.x, z: k.z, rot: k.rot, pose: k.pose }); } delete s.anim[selKey.track]; } }
+      if (selKey.track !== 'cam') { s.anim[selKey.track].splice(selKey.i, 1); if (s.anim[selKey.track].length < 2) { const k = s.anim[selKey.track][0]; if (k) { const L = blockingOf(d, s).characters[selKey.track]; if (L) Object.assign(L, { x: k.x, z: k.z, rot: k.rot, pose: k.pose }); } delete s.anim[selKey.track]; } }
     });
     setSelKey(null);
   };
-  const row = { display: 'grid', gridTemplateColumns: '120px 1fr 62px', alignItems: 'center', gap: 8, height: 24 };
+  const row = { display: 'grid', gridTemplateColumns: '120px 1fr 132px', alignItems: 'center', gap: 8, height: 24 };
+  const toast = useStore((s) => s.toast);
+  const [ib, setIb] = useState(null);
+  const inbetween = async (id) => { setIb(id); try { const n = await aiInbetweens(shot.id, id); toast(`${n} in-between pose${n === 1 ? '' : 's'} added`, 'good'); } catch (e) { toast(e.message, 'error'); } setIb(null); };
   const track = { position: 'relative', height: 22, background: 'var(--bg)', border: '1px solid var(--line)', borderRadius: 6, cursor: 'pointer' };
   const head = <span style={{ position: 'absolute', left: `${t * 100}%`, top: -3, bottom: -3, width: 2, background: 'var(--accent)', pointerEvents: 'none' }} />;
   return (
@@ -132,7 +148,7 @@ export function Timeline({ shot, project, t, setT, autoKey, setAutoKey, playing,
               {!keys.length && <span className="small dim" style={{ position: 'absolute', left: 8, top: 2, pointerEvents: 'none' }}>holds its blocking</span>}
               {head}
             </div>
-            <button className="btn sm" onClick={() => setCharKeyAt(shot.id, c.id, t, {})} title="Keyframe this character at the playhead">+ key</button>
+            <span className="row" style={{ gap: 4, flexWrap: 'nowrap' }}><button className="btn sm" onClick={() => setCharKeyAt(shot.id, c.id, t, {})} title="Keyframe this character at the playhead">+ key</button>{keys.length >= 2 && <button className="btn sm ai" disabled={!!ib || !aiReady()} onClick={() => inbetween(c.id)} title="AI adds natural breakdown poses between your key poses">{ib === c.id ? '...' : '✦ in-betweens'}</button>}</span>
           </div>
         );
       })}
@@ -150,7 +166,7 @@ export function LightPanel({ shot, project, onSelectLight, selected }) {
   const set = (fn) => update((d) => { const L = d.layouts[shot.sceneId]; L.lighting = L.lighting || { env: { preset: d.direction.envPreset || 'look' }, lookLights: 1, lights: [] }; fn(L.lighting); });
   const setEnv = (patch) => set((l) => { l.env = { ...(l.env || {}), ...patch }; });
   const hdris = library.filter((m) => m.kind === 'hdri');
-  const L0 = layoutAt(layout, shot, 0);
+  const L0 = layoutAt(shotLayout(project, shot), shot, 0);
   const subject = () => { const f = L0?.characters?.[shot.subjects[0]] || Object.values(L0?.characters || {})[0] || { x: 0, z: 0 }; return [f.x, 1.4, f.z]; };
   const addLight = (type) => set((l) => {
     const s = subject(); const c = shot.camera.start.pos;
@@ -162,24 +178,23 @@ export function LightPanel({ shot, project, onSelectLight, selected }) {
     <div className="col" style={{ gap: 14 }}>
       <div>
         <h4>Environment (HDRI)</h4>
-        <div className="gal four">
+        <div className="gal">
           {ENV_PRESETS.map((e) => (
             <button key={e.id} className={`gi ${env.preset === e.id ? 'on' : ''}`} onClick={() => setEnv({ preset: e.id })} title={e.phrase || e.hint}>
-              <div className="svgw" style={{ background: e.sky ? `linear-gradient(${e.sky[0]}, ${e.sky[1]} 50%, ${e.ground} 50%, #000)` : 'linear-gradient(#3a4a66, #c8a27a)', aspectRatio: '2', position: 'relative' }}>
-                {(e.lights || []).map((l, i) => <i key={i} style={{ position: 'absolute', left: `${l.u * 100}%`, top: `${l.v * 100}%`, width: 8, height: 8, marginLeft: -4, marginTop: -4, borderRadius: l.box ? 2 : 8, background: l.c, boxShadow: `0 0 10px ${l.c}` }} />)}
-              </div>
+              <EnvThumb env={e.id} look={lookById(project.direction.look)} />
               <span>{e.label}</span>
             </button>
           ))}
           {hdris.map((h) => (
             <button key={h.id} className={`gi ${env.preset === 'hdri' && env.hdriId === h.id ? 'on' : ''}`} onClick={() => setEnv({ preset: 'hdri', hdriId: h.id })}>
-              <div className="svgw" style={{ aspectRatio: '2' }}><Icon name="image" /></div><span>{h.name}</span>
+              <div className="svgw" style={{ aspectRatio: '4 / 3' }}><Icon name="image" /></div><span>{h.name}</span>
             </button>
           ))}
           <button className="gi" onClick={async () => { const a = await api.importModels('hdri'); await loadLibrary(); if (a?.[0]) setEnv({ preset: 'hdri', hdriId: a[0].id }); }} title="Upload an HDRI (.hdr, .exr) or a 360 panorama (.jpg, .png)">
-            <div className="svgw" style={{ aspectRatio: '2' }}><Icon name="plus" /></div><span>Upload HDRI</span>
+            <div className="svgw" style={{ aspectRatio: '4 / 3' }}><Icon name="plus" /></div><span>Upload HDRI</span>
           </button>
         </div>
+        <p className="small dim" style={{ margin: '4px 0 0' }}>Grey ball: how soft the light is and where it comes from. Mirror ball: what surrounds the scene.</p>
         {env.preset !== 'look' && (
           <div className="col" style={{ gap: 6, marginTop: 8 }}>
             <label className="row small"><span style={{ width: 90 }} className="muted">Intensity</span><input type="range" min="0" max="3" step="0.05" value={env.intensity ?? 1} onChange={(e) => setEnv({ intensity: Number(e.target.value) })} style={{ flex: 1, accentColor: 'var(--accent)' }} /></label>
@@ -192,8 +207,12 @@ export function LightPanel({ shot, project, onSelectLight, selected }) {
       </div>
       <div>
         <h4>Lighting setups</h4>
-        <div className="chips">
-          {LIGHT_SETUPS.map((x) => <button key={x.id} className="chip" title={x.hint} onClick={() => set((l) => { const b = buildSetup(x.id, subject(), shot.camera.start.pos); l.lights = b.lights; l.lookLights = b.lookLights; })}>{x.label}</button>)}
+        <div className="gal">
+          {LIGHT_SETUPS.map((x) => (
+            <button key={x.id} className="gi" title={x.hint} onClick={() => set((l) => { const b = buildSetup(x.id, subject(), shot.camera.start.pos); l.lights = b.lights; l.lookLights = b.lookLights; })}>
+              <SetupThumb setup={x.id} /><span>{x.label}</span>
+            </button>
+          ))}
         </div>
         <p className="small dim" style={{ margin: '6px 0 0' }}>Setups are placed around the shot's main character, relative to this shot's camera. They replace the scene's lights.</p>
       </div>

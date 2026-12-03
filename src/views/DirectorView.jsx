@@ -1,0 +1,485 @@
+// Shot-by-shot directing: go through the script one moment (beat) at a time. For each moment you see the script,
+// the shots that already cover it, and a shot being built: its setup (same moment / continue the action / new setup),
+// where people start and where they move (top-down plan), the shot size, angle, move and lens with rendered previews.
+// Add it and go on to the next moment, or let the AI suggest ideas for a moment or direct the rest for you.
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useStore, update } from '../store.js';
+import { Btn, Empty, Icon, Segmented } from '../components/ui.jsx';
+import { PlanEdit } from '../components/PlanEdit.jsx';
+import { MovementIcon } from '../components/Diagrams.jsx';
+import { SHOT_SIZES, ANGLES, MOVEMENTS, LENSES, lensFeel, aspectValue } from '../film/vocab.js';
+import { useFrame, shotFrameArgs } from '../three/thumbs.js';
+import { sceneBeats, beatCoverage, shotBeforeBeat, draftForBeat } from '../film/beats.js';
+import { buildShot, startBlocking, addPlannedShot, frameShot, withPlanScene, seatFor } from '../film/plan.js';
+import { shotLayout, isOwn, freeSpot } from '../film/setup.js';
+import { mergeBible, heuristicBible, ensureLayout } from '../film/breakdown.js';
+import { locationSet } from '../three/lighting.js';
+import { POSES } from '../three/rig.js';
+import { deleteShot } from '../film/shotOps.js';
+import { aiBeatIdeas, aiDirectRemaining, runSequential } from '../ai/tasks.js';
+import { aiReady } from '../ai/run.js';
+import { titleCase } from '../export/promptBuilder.js';
+
+const clone = (x) => (x == null ? x : JSON.parse(JSON.stringify(x)));
+const atBeat = (cov, i) => (cov ? cov.order.filter((o) => o.beat === i).map((o) => o.shot) : []);
+const SETUPS = {
+  same: { label: 'Same moment, new angle', hint: 'Everyone stays where they are in the scene; only the camera changes. Classic coverage of one moment.' },
+  continue: { label: 'Continue the action', hint: 'Starts exactly where the previous shot ended. Move people to play the next part of the action.' },
+  new: { label: 'New setup', hint: 'A fresh arrangement for this shot only: place people anywhere. The other shots keep theirs.' },
+};
+const BODY_POSES = POSES.filter((p) => ['stand', 'walk', 'run', 'sit', 'sit-floor', 'kneel', 'crouch', 'lie', 'arms-crossed', 'point', 'hands-up', 'phone'].includes(p.id));
+const OTS_LENS = { EWS: 24, WS: 24, FS: 35, MWS: 35, MS: 50, MCU: 85, CU: 85, ECU: 135, INS: 85 }; // the camera may still lengthen it to stay behind the shoulder
+const ownName = (s) => (isOwn(s) ? (s.blocking?.from === 'prev' ? 'continues' : 'new setup') : 'same moment');
+
+function Frame({ args, label }) {
+  const url = useFrame(args);
+  return (
+    <div className="f" style={{ aspectRatio: String(args.aspect) }}>
+      {url ? <img src={url} alt="" /> : <div className="svgw" style={{ height: '100%' }}><div className="spin" /></div>}
+      <span>{label}</span>
+    </div>
+  );
+}
+
+// A rendered option for the shot being built (size or angle), framed on the planned blocking
+function DraftThumb({ project, shot, prev, patch, label, hint, on, onPick }) {
+  const v = frameShot(project, { ...shot, ...patch, movement: 'static' }, prev);
+  const url = useFrame(shotFrameArgs(project, v, v.anim ? 'end' : 'start', 220)); // a still camera frames where the action lands
+  return (
+    <button className={`gi ${on ? 'on' : ''}`} onClick={onPick} title={hint || label}>
+      {url ? <img src={url} alt="" /> : <div className="svgw"><div className="spin" /></div>}
+      <span>{label}</span>
+    </button>
+  );
+}
+
+function BeatShot({ project, shot, onOpen }) {
+  const url = useFrame(shotFrameArgs(project, shot, 'start', 280));
+  return (
+    <div className="beatshot">
+      <div className="th" onClick={onOpen} title="Open in the 3D editor">{url ? <img src={url} alt="" /> : <div className="spin" />}<span className="badge">{shot.number}</span></div>
+      <div className="small" style={{ padding: '6px 8px 0' }}>
+        <b>{shot.size} · {(ANGLES.find((a) => a.id === shot.angle) || {}).label} · {(MOVEMENTS.find((m) => m.id === shot.movement) || {}).label}</b>
+        <div className="dim">{shot.lens}mm · {shot.duration}s · {ownName(shot)}</div>
+      </div>
+      <div className="row" style={{ gap: 4, padding: '4px 6px 6px' }}>
+        <Btn sm kind="ghost" icon="camera" onClick={onOpen}>3D</Btn>
+        <div className="grow" />
+        <Btn sm kind="ghost danger" icon="trash" title="Delete this shot" onClick={() => deleteShot(shot.id)} />
+      </div>
+    </div>
+  );
+}
+
+function Idea({ project, scene, idea, prev, onUse }) {
+  const shot = useMemo(() => {
+    const P = withPlanScene(project, scene, idea.plan);
+    try { return { P, s: buildShot(P, scene, idea.plan, prev) }; } catch (_) { return null; }
+  }, [idea, project, prev, scene]);
+  const a = useFrame(shot ? shotFrameArgs(shot.P, shot.s, 'start', 300) : null);
+  const b = useFrame(shot && (shot.s.anim || JSON.stringify(shot.s.camera.start) !== JSON.stringify(shot.s.camera.end)) ? shotFrameArgs(shot.P, shot.s, 'end', 300) : null);
+  if (!shot) return null;
+  const s = shot.s;
+  return (
+    <div className="idea">
+      <div className="frames2">{[a, b].filter(Boolean).map((u, i) => <div key={i} className="f" style={{ aspectRatio: String(aspectValue(project.direction.aspect)) }}><img src={u} alt="" /><span>{i ? 'End' : 'Start'}</span></div>)}{!a && <div className="f"><div className="spin" /></div>}</div>
+      <div style={{ padding: '8px 10px' }}>
+        <div style={{ fontWeight: 700 }}>{idea.title || `${s.size} ${s.angle}`}</div>
+        <div className="small muted">{s.size} · {s.angle} · {(MOVEMENTS.find((m) => m.id === s.movement) || {}).label} · {s.lens}mm · {s.duration}s · {SETUPS[idea.plan.setup]?.label}</div>
+        <div className="small" style={{ marginTop: 4 }}>{s.action}</div>
+        {idea.notes && <div className="small dim" style={{ marginTop: 4 }}>{idea.notes}</div>}
+      </div>
+      <div style={{ padding: '0 10px 10px' }}><Btn sm kind="primary" icon="check" onClick={onUse}>Use this</Btn></div>
+    </div>
+  );
+}
+
+export default function DirectorView() {
+  const project = useStore((s) => s.project);
+  const platforms = useStore((s) => s.platforms);
+  const setView = useStore((s) => s.setView);
+  const openEditor = useStore((s) => s.openEditor);
+  const toast = useStore((s) => s.toast);
+  const pf = platforms.find((p) => p.id === project.platformId);
+  const lim = { min: pf?.limits?.minDuration || 4, max: pf?.limits?.maxDuration || 15 };
+  const ready = aiReady();
+
+  // where we are in the script
+  const pos = project.directorPos || {};
+  const firstScene = project.scenes.find((s) => sceneBeats(s).length) || project.scenes[0];
+  const [sceneId, setSceneId] = useState(() => (project.scenes.some((s) => s.id === pos.sceneId) ? pos.sceneId : firstScene?.id));
+  const scene = project.scenes.find((s) => s.id === sceneId) || firstScene;
+  const cov = useMemo(() => (scene ? beatCoverage(project, scene) : null), [project.shots, scene, project.bible.characters]);
+  const beats = cov?.beats || [];
+  const [beatI, setBeatI] = useState(() => (pos.sceneId === sceneId && pos.beat != null ? pos.beat : null));
+  const beat = beats.find((b) => b.i === beatI) || beats.find((b) => !atBeat(cov, b.i).length) || beats[0] || null;
+  const bIdx = beat ? beats.indexOf(beat) : -1;
+  const progress = useMemo(() => project.scenes.map((sc) => {
+    const c = beatCoverage(project, sc);
+    return { id: sc.id, total: c.beats.length, covered: c.beats.filter((b) => atBeat(c, b.i).length).length };
+  }), [project.shots, project.scenes, project.bible.characters]);
+  const total = progress.reduce((n, p) => n + p.total, 0), covered = progress.reduce((n, p) => n + p.covered, 0);
+  const allDone = total > 0 && covered >= total;
+
+  useEffect(() => { if (beat && beat.i !== beatI) setBeatI(beat.i); }, [beat?.i]);
+  useEffect(() => { if (scene && beat) update((d) => { d.directorPos = { sceneId: scene.id, beat: beat.i }; }, { history: false }); }, [scene?.id, beat?.i]);
+  // the scene needs a cast and a blocking to direct
+  useEffect(() => {
+    if (!scene) return;
+    const p = useStore.getState().project;
+    if (p.layouts[scene.id] && (p.bible.characters.length || p.bible.locations.length)) return;
+    update((d) => {
+      if (!d.bible.characters.length && !d.bible.locations.length) mergeBible(d, heuristicBible(d));
+      ensureLayout(d, d.scenes.find((s) => s.id === scene.id));
+    }, { history: false });
+  }, [scene?.id]);
+
+  const prev = cov && beat ? shotBeforeBeat(cov, beat.i) : null;
+  const set = scene ? locationSet(project, scene.id) : null;
+  // interiors without a built set get the default 14 x 14 m room, like the 3D view
+  const planSet = scene && !scene.intExt?.startsWith('EXT') && !set?.room && !set?.modelId ? { ...(set || {}), room: { w: 14, d: 14, h: 3.4 } } : set;
+
+  // the shot being built
+  const [seedN, setSeedN] = useState(0);
+  const [draft, setDraft] = useState(null);
+  const [sel, setSel] = useState(null);
+  const [mode, setMode] = useState('place');
+  const [tab, setTab] = useState('size');
+  const [t, setT] = useState(1);
+  const [ideas, setIdeas] = useState(null);
+  const [busy, setBusy] = useState(null);
+  const told = useRef(false);
+  useEffect(() => {
+    if (!scene || !beat) { setDraft(null); return; }
+    const p = useStore.getState().project;
+    const sc = p.scenes.find((s) => s.id === scene.id);
+    if (!sc) return;
+    const pv = shotBeforeBeat(beatCoverage(p, sc), beat.i);
+    const base = draftForBeat(p, sc, beat, { prev: pv, first: !pv, lim });
+    let blocking = null;
+    // a line of dialogue picks up the action: whoever talks and whoever listens turn to each other if they had their backs turned
+    if (beat.kind === 'dialogue' && base.setup === 'continue' && pv && base.subjects?.length > 1) {
+      const st = startBlocking(p, sc, 'continue', pv).characters;
+      const [a, b] = base.subjects.map((id) => st[id]);
+      if (a && b) {
+        for (const [x, y] of [[a, b], [b, a]]) {
+          const want = Math.atan2(y.x - x.x, y.z - x.z);
+          const diff = Math.abs(((want - (x.rot || 0) + Math.PI * 3) % (Math.PI * 2)) - Math.PI);
+          if (diff > (100 * Math.PI) / 180 && x.pose !== 'lie') x.rot = +want.toFixed(3);
+        }
+        blocking = st;
+      }
+    }
+    setDraft({ id: 'draft', ...base, beat: beat.i, blocking, props: null, moves: {}, sound: '', notes: '' });
+    setIdeas(null); setSel(null); setT(1); setMode('place'); told.current = false;
+  }, [scene?.id, beat?.i, seedN]);
+
+  const P = useMemo(() => withPlanScene(project, scene, draft), [project, draft?.sceneBlocking, draft?.sceneProps, scene?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const vshot = useMemo(() => { try { return draft && scene ? buildShot(P, scene, draft, prev) : null; } catch (e) { console.warn(e); return null; } }, [P, draft, prev, scene]);
+  const L = vshot ? shotLayout(P, vshot) : null;
+
+  if (!project.scenes.length) return <div className="page"><h1>Direct shot by shot</h1><Empty title="No script yet"><p>Import a script on the Script page first.</p></Empty></div>;
+
+  // ---- editing the draft
+  const toOwn = (dr) => {
+    const d2 = { ...dr, moves: { ...(dr.moves || {}) } };
+    if (d2.setup === 'same') { d2.setup = 'new'; d2.blocking = clone(d2.sceneBlocking || project.layouts[scene.id]?.characters || {}); if (d2.sceneProps) d2.props = clone(d2.sceneProps); delete d2.sceneBlocking; delete d2.sceneProps; }
+    d2.blocking = d2.blocking ? { ...d2.blocking } : startBlocking(project, scene, d2.setup, prev).characters;
+    return d2;
+  };
+  const noteOwn = () => { if (draft.setup === 'same' && !told.current) { told.current = true; toast('This shot now has its own blocking (New setup). The other shots keep theirs.', 'info'); } };
+  const editChar = (id, patch) => { noteOwn(); setDraft((dr) => { const d2 = toOwn(dr); d2.blocking[id] = { ...d2.blocking[id], ...patch }; return d2; }); };
+  const editMove = (id, patch) => {
+    noteOwn();
+    setDraft((dr) => { const d2 = dr.setup === 'same' ? toOwn(dr) : { ...dr, moves: { ...(dr.moves || {}) } }; d2.moves[id] = { gait: 'walk', pose: 'stand', ...(d2.moves[id] || {}), ...patch }; return d2; });
+  };
+  const dropMove = (id) => setDraft((dr) => { const mv = { ...dr.moves }; delete mv[id]; return { ...dr, moves: mv }; });
+  const toggleCast = (id) => {
+    noteOwn();
+    setDraft((dr) => {
+      const d2 = toOwn(dr);
+      if (d2.blocking[id]) {
+        delete d2.blocking[id]; delete d2.moves[id];
+        d2.subjects = (d2.subjects || []).filter((x) => x !== id);
+      } else {
+        const others = Object.values(d2.blocking);
+        const near = others.length ? { x: others.reduce((n, c) => n + c.x, 0) / others.length, z: others.reduce((n, c) => n + c.z, 0) / others.length } : { x: 0, z: 0 };
+        const p = freeSpot({ characters: d2.blocking, props: L?.props || [] }, set, near);
+        d2.blocking[id] = { ...p, rot: others.length ? +Math.atan2(near.x - p.x, near.z - p.z).toFixed(3) : 0, pose: 'stand' };
+        if ((d2.subjects || []).length < 3) d2.subjects = [...(d2.subjects || []), id];
+      }
+      return d2;
+    });
+  };
+  const setField = (k, v) => setDraft((dr) => ({ ...dr, [k]: v }));
+  // face someone (where they are at the start, or where they end up) or the camera
+  const faceChips = (at, apply, atEnd) => [
+    ...Object.entries(L?.characters || {}).filter(([id]) => id !== sel).map(([id, o]) => {
+      const tgt = atEnd && draft.moves?.[id] ? draft.moves[id] : o;
+      return <button key={id} className="chip" style={{ padding: '1px 8px', fontSize: 11 }} onClick={() => apply(+Math.atan2(tgt.x - at.x, tgt.z - at.z).toFixed(3))}>Face {titleCase(chars.find((c) => c.id === id)?.name || '')}</button>;
+    }),
+    <button key="cam" className="chip" style={{ padding: '1px 8px', fontSize: 11 }} onClick={() => { const k = vshot.camera[atEnd ? 'end' : 'start'].pos; apply(+Math.atan2(k[0] - at.x, k[2] - at.z).toFixed(3)); }}>Face camera</button>,
+  ];
+  // a pose for someone at the start or at the end of their move; sitting on a chair brings a chair if there is no seat
+  const poseAt = (id, pose, atEnd) => {
+    const spot = atEnd ? draft.moves[id] : L.characters[id];
+    const rot = !spot ? 0 : atEnd ? (spot.rot ?? Math.atan2(spot.x - L.characters[id].x, spot.z - L.characters[id].z)) : spot.rot || 0;
+    const chair = pose === 'sit' && spot ? seatFor(spot, rot, [...(L.props || []), ...(set?.props || [])]) : null;
+    if (atEnd) editMove(id, { pose }); else editChar(id, { pose });
+    if (chair) {
+      setDraft((dr) => {
+        const d2 = dr.setup === 'same' ? toOwn(dr) : { ...dr };
+        return { ...d2, props: [...clone(d2.props || L.props || []), chair] };
+      });
+      toast('Added a chair to sit on', 'info');
+    }
+  };
+  const setSetup = (v) => setDraft((dr) => { const d2 = { ...dr, setup: v, blocking: null }; if (v !== 'same') { delete d2.sceneBlocking; delete d2.sceneProps; } return d2; });
+
+  // ---- moving through the script
+  const go = (sId, bI) => { setSceneId(sId); setBeatI(bI); };
+  const nextBeat = () => {
+    if (bIdx >= 0 && bIdx < beats.length - 1) return go(scene.id, beats[bIdx + 1].i);
+    const si = project.scenes.findIndex((s) => s.id === scene.id);
+    for (const sc of project.scenes.slice(si + 1)) { const bs = sceneBeats(sc); if (bs.length) return go(sc.id, bs[0].i); }
+    toast('That was the last moment of the script', 'good');
+  };
+  const prevBeat = () => {
+    if (bIdx > 0) return go(scene.id, beats[bIdx - 1].i);
+    const si = project.scenes.findIndex((s) => s.id === scene.id);
+    for (const sc of project.scenes.slice(0, si).reverse()) { const bs = sceneBeats(sc); if (bs.length) return go(sc.id, bs[bs.length - 1].i); }
+  };
+  const commit = (then) => {
+    let res = null;
+    const { id: _draftId, ...plan } = draft;
+    update((d) => {
+      const sc = d.scenes.find((s) => s.id === scene.id);
+      ensureLayout(d, sc);
+      const pv = shotBeforeBeat(beatCoverage(d, sc), beat.i);
+      const shot = addPlannedShot(d, sc, { ...plan, beat: beat.i }, pv?.id || null);
+      res = { id: shot.id, number: shot.number };
+    });
+    toast(`Shot ${res.number} added`, 'good');
+    if (then === '3d') openEditor(res.id);
+    if (then === 'next') nextBeat(); else setSeedN((n) => n + 1);
+  };
+  const askIdeas = async () => {
+    setIdeas('loading');
+    try { setIdeas(await aiBeatIdeas(scene.id, beat.i, prev?.id || null)); } catch (e) { toast(e.message, 'error'); setIdeas(null); }
+  };
+  const useIdea = (idea) => { setDraft({ id: 'draft', moves: {}, ...clone(idea.plan), beat: beat.i }); setIdeas(null); setSel(null); toast('Loaded. Change anything, then add it.', 'info'); };
+  const aiRest = async () => {
+    setBusy('scene');
+    try {
+      const n = await aiDirectRemaining(scene.id, { fromBeat: beat.i });
+      toast(n ? `The AI added ${n} shot${n > 1 ? 's' : ''} to scene ${scene.number}` : 'Every moment from here on already has a shot', 'good');
+    } catch (e) { toast(e.message, 'error'); }
+    setBusy(null); setSeedN((n) => n + 1);
+  };
+  const aiScript = async () => {
+    setBusy('script');
+    const si = project.scenes.findIndex((s) => s.id === scene.id);
+    const jobs = project.scenes.slice(si).map((sc, k) => async () => { await aiDirectRemaining(sc.id, { fromBeat: k === 0 ? beat.i : -1 }); });
+    await runSequential(jobs, (e) => toast(e.message, 'error'));
+    toast('The AI directed the rest of the script. Check it in the shot list or keep going here.', 'good');
+    setBusy(null); setSeedN((n) => n + 1);
+  };
+
+  const here = beat ? atBeat(cov, beat.i) : [];
+  const chars = project.bible.characters;
+  const selC = sel && L?.characters?.[sel];
+  const selM = sel && draft?.moves?.[sel];
+  const aspect = aspectValue(project.direction.aspect);
+  const moving = vshot && (vshot.anim || JSON.stringify(vshot.camera.start) !== JSON.stringify(vshot.camera.end));
+  const sceneProg = progress.find((p) => p.id === scene?.id) || { total: 0, covered: 0 };
+
+  return (
+    <div className="page" style={{ maxWidth: 1600 }}>
+      <div className="row" style={{ marginBottom: 12 }}>
+        <div className="grow">
+          <h1>Direct shot by shot</h1>
+          <p className="sub" style={{ margin: 0 }}>Go through the script one moment at a time: place people, pick the shot, add it. Or let the AI take over from any point. {covered}/{total} moments shot.</p>
+        </div>
+        <Btn icon="shots" onClick={() => setView('shots')}>Shot list</Btn>
+        <Btn icon="image" onClick={() => setView('board')}>Storyboard</Btn>
+      </div>
+      <div className="progress" style={{ marginBottom: 16 }}><div style={{ width: `${total ? (covered / total) * 100 : 0}%` }} /></div>
+      {allDone && (
+        <div className="card row" style={{ marginBottom: 16, borderColor: 'var(--good)' }}>
+          <Icon name="check" style={{ color: 'var(--good)' }} />
+          <div className="grow"><b>Every moment of the script has a shot.</b> <span className="muted">{project.shots.length} shots, {Math.floor(project.shots.reduce((n, s) => n + s.duration, 0) / 60)}m {project.shots.reduce((n, s) => n + s.duration, 0) % 60}s. Add more angles anywhere, or move on.</span></div>
+          <Btn icon="image" kind="primary" onClick={() => setView('board')}>Next: Storyboard</Btn>
+        </div>
+      )}
+      <div className="director">
+        <div className="beats">
+          <select className="inp" value={scene?.id} onChange={(e) => go(e.target.value, null)}>
+            {project.scenes.map((s) => { const pr = progress.find((p) => p.id === s.id); return <option key={s.id} value={s.id}>{s.number}. {s.heading} ({pr?.covered || 0}/{pr?.total || 0})</option>; })}
+          </select>
+          <div className="small muted" style={{ margin: '2px 2px 4px' }}>{sceneProg.covered}/{sceneProg.total} moments of this scene shot</div>
+          {beats.map((b, k) => {
+            const sh = atBeat(cov, b.i);
+            return (
+              <button key={b.i} className={`beat ${beat?.i === b.i ? 'on' : ''} ${sh.length ? 'done' : ''}`} onClick={() => setBeatI(b.i)}>
+                <span className="n">{sh.length ? '✓' : k + 1}</span>
+                <span className="grow" style={{ minWidth: 0 }}>
+                  {b.kind === 'dialogue' && <b style={{ display: 'block', fontSize: 11, letterSpacing: 0.4 }}>{b.speaker}</b>}
+                  <span className="tx">{b.text}</span>
+                  {sh.length > 0 && <span className="small dim">{sh.map((s) => s.number).join(' · ')}</span>}
+                </span>
+              </button>
+            );
+          })}
+          {!beats.length && <p className="small dim">This scene has no action or dialogue to direct.</p>}
+          {ready && beats.length > 0 && (
+            <div className="col" style={{ gap: 6, marginTop: 8 }}>
+              <Btn kind="ai" icon="sparkle" disabled={!!busy} onClick={aiRest} title="The AI plans shots for every moment from here to the end of this scene that has no shot yet. Your shots stay.">{busy === 'scene' ? 'Directing...' : 'AI: direct the rest of this scene'}</Btn>
+              <Btn kind="ai" icon="sparkle" disabled={!!busy} onClick={aiScript} title="The same for this scene and every scene after it">{busy === 'script' ? 'Directing the script...' : 'AI: direct the rest of the script'}</Btn>
+            </div>
+          )}
+          {!ready && <p className="small dim" style={{ marginTop: 8 }}>Set up an AI engine in Settings to get ideas or let the AI direct the rest.</p>}
+        </div>
+
+        <div className="col" style={{ gap: 14, minWidth: 0 }}>
+          {beat && (
+            <div className="card">
+              <div className="row" style={{ marginBottom: 8 }}>
+                <span className="tag">Scene {scene.number}</span>
+                <span className="small muted grow">Moment {bIdx + 1} of {beats.length}{prev ? ` · after shot ${prev.number}` : ' · opens the scene'}</span>
+                <Btn sm kind="ghost" icon="up" onClick={prevBeat} title="Previous moment">Back</Btn>
+                <Btn sm icon="down" onClick={nextBeat} title="Go to the next moment without adding a shot">Next moment</Btn>
+              </div>
+              <div className="beattext">
+                {beat.kind === 'dialogue'
+                  ? <><div className="who">{beat.speaker}</div>{beat.paren && <div className="par">{beat.paren}</div>}<div className="line">{beat.text}</div></>
+                  : <div>{beat.text}</div>}
+              </div>
+              {here.length > 0 && (
+                <>
+                  <div className="small muted" style={{ margin: '12px 0 6px' }}>Shots for this moment</div>
+                  <div className="beatshots">{here.map((s) => <BeatShot key={s.id} project={project} shot={s} onOpen={() => openEditor(s.id)} />)}</div>
+                </>
+              )}
+            </div>
+          )}
+
+          {beat && draft && vshot && (
+            <div className="card col" style={{ gap: 12 }}>
+              <div className="row">
+                <h3 className="grow" style={{ margin: 0 }}>{here.length ? 'Another shot for this moment' : 'The shot for this moment'}</h3>
+                {ready && <Btn sm kind="ai" icon="sparkle" onClick={askIdeas} disabled={ideas === 'loading'}>{ideas === 'loading' ? 'Thinking of 3 ways...' : 'AI ideas for this moment'}</Btn>}
+              </div>
+              {Array.isArray(ideas) && (
+                <div>
+                  <div className="row" style={{ marginBottom: 6 }}><span className="small muted grow">Three ways to shoot it. Pick one to load it below, then change anything.</span><Btn sm kind="ghost" icon="close" onClick={() => setIdeas(null)} /></div>
+                  <div className="ideas">{ideas.map((idea, i) => <Idea key={i} project={project} scene={scene} idea={idea} prev={prev} onUse={() => useIdea(idea)} />)}</div>
+                </div>
+              )}
+
+              <div>
+                <Segmented value={draft.setup === 'continue' && !prev ? 'new' : draft.setup} onChange={setSetup}
+                  options={['same', ...(prev ? ['continue'] : []), 'new'].map((id) => ({ id, label: SETUPS[id].label, hint: SETUPS[id].hint }))} />
+                <div className="small dim" style={{ marginTop: 6 }}>{SETUPS[draft.setup === 'continue' && !prev ? 'new' : draft.setup].hint}</div>
+              </div>
+
+              <div className="dirgrid">
+                <div className="col" style={{ gap: 8, minWidth: 0 }}>
+                  <div className="frames2">
+                    <Frame args={shotFrameArgs(P, vshot, 'start', 560)} label="Start" />
+                    {moving ? <Frame args={shotFrameArgs(P, vshot, t >= 1 ? 'end' : t, 560)} label={t >= 1 ? 'End' : `At ${(t * vshot.duration).toFixed(1)}s`} /> : <div className="f empty small dim">Nothing moves: add a camera move, or switch the plan to Moves and drag someone</div>}
+                  </div>
+                  {moving && (
+                    <div className="row small" style={{ flexWrap: 'nowrap' }}>
+                      <span className="muted">Scrub</span>
+                      <input type="range" min="0" max="1" step="0.05" value={t} onChange={(e) => setT(Number(e.target.value))} style={{ flex: 1, accentColor: 'var(--accent)' }} />
+                      <span className="dim" style={{ width: 70, textAlign: 'right' }}>{(t * vshot.duration).toFixed(1)}s / {vshot.duration}s</span>
+                    </div>
+                  )}
+                </div>
+                <div className="col" style={{ gap: 8, minWidth: 0 }}>
+                  <div className="row" style={{ gap: 8 }}>
+                    <Segmented value={mode} onChange={setMode} options={[{ id: 'place', label: 'Place', hint: 'Drag people to where they start' }, { id: 'move', label: 'Moves', hint: 'Drag people to where they go during the shot' }]} />
+                    <span className="small dim grow">{mode === 'place' ? 'Drag people to where they start; drag the white dot to turn them.' : 'Drag someone to where they go during the shot. Drag the end marker to adjust.'}</span>
+                  </div>
+                  <PlanEdit layout={L} moves={draft.moves || {}} camera={vshot.camera} characters={chars} set={planSet} aspect={aspect} mode={mode} selected={sel} onSelect={setSel}
+                    onPlace={(id, p) => editChar(id, p)} onTurn={(id, rot) => editChar(id, { rot })} onMoveTo={(id, p) => editMove(id, p)} onTurnEnd={(id, rot) => editMove(id, { rot })} />
+                  <div className="chips" style={{ gap: 5 }}>
+                    <span className="small muted" style={{ alignSelf: 'center' }}>In the shot:</span>
+                    {chars.filter((c) => c.role !== 'extra' || L?.characters?.[c.id]).map((c) => {
+                      const on = !!L?.characters?.[c.id];
+                      return <button key={c.id} className={`chip ${on ? 'on' : ''}`} style={{ padding: '2px 9px', fontSize: 12, ...(on ? { color: c.color, borderColor: c.color, background: c.color + '1a' } : {}) }} onClick={() => toggleCast(c.id)} title={on ? 'Take them out of this shot' : 'Bring them into this shot'}>{on ? '' : '+ '}{titleCase(c.name)}</button>;
+                    })}
+                  </div>
+                  {selC && (
+                    <div className="card" style={{ padding: 10, background: 'var(--panel2)' }}>
+                      <div className="row small" style={{ marginBottom: 4 }}><b className="grow" style={{ color: chars.find((c) => c.id === sel)?.color }}>{titleCase(chars.find((c) => c.id === sel)?.name || '')}</b></div>
+                      <div className="row small" style={{ gap: 4 }}>
+                        <span className="muted grow">Starts</span>
+                        {faceChips(selC, (rot) => editChar(sel, { rot }), false)}
+                      </div>
+                      <div className="chips" style={{ gap: 4, margin: '4px 0 8px' }}>{BODY_POSES.filter((p) => p.id !== 'walk' && p.id !== 'run').map((p) => <button key={p.id} className={`chip ${(typeof selC.pose === 'string' ? selC.pose : 'stand') === p.id ? 'on' : ''}`} style={{ padding: '1px 8px', fontSize: 11.5 }} onClick={() => poseAt(sel, p.id, false)}>{p.label}</button>)}</div>
+                      {selM ? (
+                        <>
+                          <div className="row small" style={{ gap: 4 }}><span className="muted grow">During the shot: {selM.gait === 'run' ? 'runs' : 'walks'} {Math.hypot(selM.x - selC.x, selM.z - selC.z).toFixed(1)} m, ends</span><Btn sm kind="ghost" onClick={() => editMove(sel, { gait: selM.gait === 'run' ? 'walk' : 'run' })}>{selM.gait === 'run' ? 'Walk instead' : 'Run instead'}</Btn><Btn sm kind="ghost danger" icon="trash" onClick={() => dropMove(sel)}>Stays put</Btn></div>
+                          <div className="row small" style={{ gap: 4, marginTop: 4 }}><span className="grow" />{faceChips(selM, (rot) => editMove(sel, { rot }), true)}</div>
+                          <div className="chips" style={{ gap: 4, marginTop: 4 }}>{BODY_POSES.filter((p) => p.id !== 'walk' && p.id !== 'run').map((p) => <button key={p.id} className={`chip ${selM.pose === p.id ? 'on' : ''}`} style={{ padding: '1px 8px', fontSize: 11.5 }} onClick={() => poseAt(sel, p.id, true)}>{p.label}</button>)}</div>
+                        </>
+                      ) : <div className="small dim">Switch the plan to <b>Moves</b> and drag {titleCase(chars.find((c) => c.id === sel)?.name || '')} to make them move or change pose during the shot.</div>}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <Segmented value={tab} onChange={setTab} options={[{ id: 'size', label: `Size · ${draft.size}` }, { id: 'angle', label: `Angle · ${(ANGLES.find((a) => a.id === draft.angle) || {}).label}` }, { id: 'move', label: `Camera · ${(MOVEMENTS.find((m) => m.id === draft.movement) || {}).label}` }, { id: 'lens', label: `Lens & time · ${vshot.lens}mm ${draft.duration}s` }]} />
+                <div style={{ marginTop: 10 }}>
+                  {tab === 'size' && <div className="gal dirgal">{SHOT_SIZES.map((s) => { const patch = draft.angle === 'ots' ? { size: s.id, lens: OTS_LENS[s.id] } : { size: s.id }; return <DraftThumb key={s.id} project={P} shot={vshot} prev={prev} patch={patch} label={`${s.short} · ${s.label}`} hint={s.hint} on={draft.size === s.id} onPick={() => setDraft((dr) => ({ ...dr, ...patch }))} />; })}</div>}
+                  {tab === 'angle' && <div className="gal dirgal">{ANGLES.map((a) => <DraftThumb key={a.id} project={P} shot={vshot} prev={prev} patch={{ angle: a.id }} label={a.label} hint={a.hint} on={draft.angle === a.id} onPick={() => setField('angle', a.id)} />)}</div>}
+                  {tab === 'move' && (
+                    <div className="gal dirgal">{MOVEMENTS.map((m) => (
+                      <button key={m.id} className={`gi ${draft.movement === m.id ? 'on' : ''}`} onClick={() => setField('movement', m.id)} title={m.hint}>
+                        <div className="svgw"><MovementIcon id={m.id} width={110} height={68} /></div><span>{m.label}</span>
+                      </button>
+                    ))}</div>
+                  )}
+                  {tab === 'lens' && (
+                    <div className="col" style={{ gap: 10 }}>
+                      <div className="chips">{LENSES.map((l) => <button key={l} className={`chip ${draft.lens === l ? 'on' : ''}`} onClick={() => setField('lens', l)} title={lensFeel(l)}>{l}mm</button>)}</div>
+                      <div className="small dim">{vshot.lens}mm: {lensFeel(vshot.lens)}{vshot.lens !== draft.lens && ` (lengthened from ${draft.lens}mm so the camera can stay behind the shoulder at this size)`}</div>
+                      <div className="row small">
+                        <span className="muted">Length</span>
+                        <input type="range" min={lim.min} max={lim.max} step="1" value={draft.duration} onChange={(e) => setField('duration', Number(e.target.value))} style={{ flex: 1, accentColor: 'var(--accent)' }} />
+                        <span style={{ width: 40 }}>{draft.duration}s</span>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="chips" style={{ gap: 5 }}>
+                <span className="small muted" style={{ alignSelf: 'center' }}>The shot is about:</span>
+                {Object.keys(L?.characters || {}).map((id) => {
+                  const c = chars.find((x) => x.id === id); if (!c) return null;
+                  const k = (draft.subjects || []).indexOf(id);
+                  return <button key={id} className={`chip ${k >= 0 ? 'on' : ''}`} style={{ padding: '2px 9px', fontSize: 12, ...(k >= 0 ? { color: c.color, borderColor: c.color, background: c.color + '1a' } : {}) }}
+                    onClick={() => setField('subjects', k >= 0 ? draft.subjects.filter((x) => x !== id) : [...(draft.subjects || []), id])} title="The first one is who the camera favours">{k >= 0 ? `${k + 1}. ` : ''}{titleCase(c.name)}</button>;
+                })}
+              </div>
+              <textarea className="inp" rows={2} value={draft.action || ''} placeholder="What happens in this shot?" onChange={(e) => setField('action', e.target.value)} />
+              {(draft.dialogue || []).length > 0 && (
+                <div className="dlg">{draft.dialogue.map((l, i) => <div key={i} className="row" style={{ flexWrap: 'nowrap' }}><span className="grow"><b>{l.speaker}</b> {l.line}</span><Btn sm kind="ghost" icon="close" title="This shot does not carry the line (a reaction shot)" onClick={() => setField('dialogue', draft.dialogue.filter((_, j) => j !== i))} /></div>)}</div>
+              )}
+              <div className="row">
+                <Btn kind="primary" icon="check" onClick={() => commit('next')}>Add shot, next moment</Btn>
+                <Btn icon="plus" onClick={() => commit('stay')} title="Add it and build another angle of the same moment">Add, another angle</Btn>
+                <Btn icon="camera" onClick={() => commit('3d')} title="Add it and fine-tune it in the 3D editor">Add and fine-tune in 3D</Btn>
+                <div className="grow" />
+                <Btn kind="ghost" icon="refresh" onClick={() => setSeedN((n) => n + 1)} title="Start this shot again from the suggestion">Reset</Btn>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -21,7 +21,8 @@ export function continuity(project, profile) {
     let frame = [];
     try { frame = analyzeFrame(project, s); } catch (_) {}
     const visible = frame.filter((f) => f.visible).map((f) => f.id);
-    for (const sub of s.subjects || []) if (!visible.includes(sub)) { const c = project.bible.characters.find((x) => x.id === sub); if (c) add(s.id, 'frame', `${titleCase(c.name)} is listed but not in frame`); }
+    // over the shoulder / point of view: the second subject is the shoulder we look over or the one whose eyes we use
+    for (const sub of ['ots', 'pov'].includes(s.angle) ? (s.subjects || []).slice(0, 1) : s.subjects || []) if (!visible.includes(sub)) { const c = project.bible.characters.find((x) => x.id === sub); if (c) add(s.id, 'frame', `${titleCase(c.name)} is listed but not in frame`); }
     if (prev && prev.shot.sceneId === s.sceneId) {
       // 180-degree rule: two people on screen in both shots swap sides
       const both = frame.filter((f) => f.visible && prev.frame.some((g) => g.visible && g.id === f.id));

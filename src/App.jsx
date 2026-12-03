@@ -6,6 +6,7 @@ import ScriptView from './views/ScriptView.jsx';
 import DirectionView from './views/DirectionView.jsx';
 import BibleView, { refStats } from './views/BibleView.jsx';
 import ShotsView from './views/ShotsView.jsx';
+import DirectorView from './views/DirectorView.jsx';
 import ShotEditor from './views/ShotEditor.jsx';
 import ExportView from './views/ExportView.jsx';
 import EditView from './views/EditView.jsx';
@@ -139,8 +140,8 @@ export default function App() {
       </div>
       <nav className="side">
         {STEPS.map((st, i) => (
-          <button key={st.id} className={`navitem ${view === st.id ? 'on' : ''} ${done[st.id] ? 'done' : ''}`} onClick={() => setView(st.id)}>
-            <span className="num">{done[st.id] && view !== st.id ? '✓' : i + 1}</span>
+          <button key={st.id} className={`navitem ${view === st.id || (st.id === 'shots' && view === 'director') ? 'on' : ''} ${done[st.id] ? 'done' : ''}`} onClick={() => setView(st.id)}>
+            <span className="num">{done[st.id] && view !== st.id && !(st.id === 'shots' && view === 'director') ? '✓' : i + 1}</span>
             <span><span>{st.label}</span><small>{st.hint}</small></span>
           </button>
         ))}
@@ -155,6 +156,7 @@ export default function App() {
         {view === 'direction' && <DirectionView />}
         {view === 'bible' && <BibleView />}
         {view === 'shots' && <ShotsView />}
+        {view === 'director' && <DirectorView />}
         {view === 'board' && <StoryboardView />}
         {view === 'edit' && <EditView />}
         {view === 'export' && <ExportView />}

@@ -333,6 +333,12 @@ function addModel(buf, meta) {
   return entry;
 }
 ipcMain.handle('models:list', () => readModelIndex());
+// Files that ship with the app (default mannequins)
+ipcMain.handle('asset:read', (_e, rel) => {
+  if (!/^mannequins\/[\w-]+\.glb$/.test(String(rel))) return null;
+  const p = path.join(__dirname, '..', 'dist', rel);
+  try { return fs.readFileSync(p); } catch (_) { return null; }
+});
 ipcMain.handle('models:read', (_e, id) => {
   const m = readModelIndex().find((x) => x.id === id);
   if (!m) return null;
@@ -583,4 +589,36 @@ ipcMain.handle('stt:transcribe', async (_e, { provider, wav, model }) => {
     const out = await runCapture('powershell.exe', [...PS, `Add-Type -AssemblyName System.Speech; $r = New-Object System.Speech.Recognition.SpeechRecognitionEngine; $r.LoadGrammar((New-Object System.Speech.Recognition.DictationGrammar)); $r.SetInputToWaveFile('${f.replace(/'/g, "''")}'); $t = @(); while ($true) { $res = $r.Recognize(); if ($res -eq $null) { break }; $t += $res.Text }; $r.Dispose(); [Console]::Out.Write(($t -join ' '))`]);
     return out.trim();
   } finally { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {} }
+});
+
+// ---------- Sketchfab (your own account token): search free downloadable models and bring them into the library
+const SKETCHFAB = 'https://api.sketchfab.com/v3';
+async function sketchfabFetch(pathPart, opts = {}) {
+  const token = getSecret('sketchfab');
+  const r = await fetch((opts.base || SKETCHFAB) + pathPart, { headers: token ? { Authorization: `Token ${token}` } : {} });
+  const text = await r.text(); let j = null; try { j = JSON.parse(text); } catch (_) {}
+  if (!r.ok) throw new Error(`Sketchfab ${r.status}: ${(j && (j.detail || j.message)) || text.slice(0, 200)}`);
+  return j;
+}
+ipcMain.handle('sketchfab:me', async (_e, { base } = {}) => { const j = await sketchfabFetch('/me', { base }); return { username: j.username, displayName: j.displayName }; });
+ipcMain.handle('sketchfab:search', async (_e, { q, maxFaces = 300000, count = 18, base } = {}) => {
+  const qs = new URLSearchParams({ type: 'models', q, downloadable: 'true', count: String(count), sort_by: '-likeCount' });
+  if (maxFaces) qs.set('max_face_count', String(maxFaces));
+  const j = await sketchfabFetch(`/search?${qs}`, { base });
+  return (j.results || []).map((m) => ({
+    uid: m.uid, name: m.name, faces: m.faceCount, author: m.user?.displayName || m.user?.username || '', license: m.license?.label || m.license?.slug || 'see Sketchfab',
+    url: m.viewerUrl, thumb: [...(m.thumbnails?.images || [])].sort((a, b) => Math.abs(a.width - 320) - Math.abs(b.width - 320))[0]?.url || '',
+  }));
+});
+ipcMain.handle('sketchfab:download', async (_e, { uid, name, kind = 'set', author, license, url, base }) => {
+  if (!getSecret('sketchfab')) throw new Error('Connect your Sketchfab account first (Settings, 3D models).');
+  // already in the library: use that copy
+  const have = readModelIndex().find((m) => m.sketchfab?.uid === uid && fs.existsSync(path.join(modelsDir(), `${m.id}.${m.ext}`)));
+  if (have) return have;
+  const j = await sketchfabFetch(`/models/${uid}/download`, { base });
+  const pick = j.glb?.url ? { url: j.glb.url, ext: 'glb' } : j.gltf?.url ? { url: j.gltf.url, ext: 'zip' } : null;
+  if (!pick) throw new Error('This model has no glTF download.');
+  const r = await fetch(pick.url); if (!r.ok) throw new Error(`Download failed: ${r.status}`);
+  const buf = Buffer.from(await r.arrayBuffer());
+  return addModel(buf, { name: name || uid, ext: pick.ext, kind, source: 'sketchfab', extra: { sketchfab: { uid, author, license, url } } });
 });

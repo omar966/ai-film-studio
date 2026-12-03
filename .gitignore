@@ -5,3 +5,5 @@ release/
 .DS_Store
 *.zip
 download/
+tools/.mh-cache/
+.mview/

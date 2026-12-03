@@ -9,6 +9,7 @@ import { aiReady } from '../ai/run.js';
 import { platformAspect } from '../film/vocab.js';
 import { AnimaticDialog } from '../components/Animatic.jsx';
 import { costOf } from '../ai/review.js';
+import { creditsText } from '../ai/sketchfab.js';
 
 const slug = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
 
@@ -92,6 +93,8 @@ export default function ExportView() {
     const board = `<!doctype html><meta charset="utf-8"><title>${esc(project.name)} storyboard</title>
 <style>body{font:14px system-ui;background:#111;color:#eee;margin:24px}h1{font-weight:600}.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:18px}.c{background:#1b1d24;border-radius:10px;overflow:hidden}.c img{width:100%;display:block}.c div{padding:10px 12px}pre{white-space:pre-wrap;font:12px/1.5 monospace;color:#cbd2e0;background:#0b0c10;padding:10px;border-radius:6px}b{color:#f5b544}</style>
 <h1>${esc(project.name)}</h1><p>${esc(profile.name)} · ${aspect}</p><div class="g">${json.map((j, i) => `<div class="c">${(items[i].shotIds || []).map((id) => (frames[id] ? `<img src="${frames[id]}">` : '')).join('')}<div><b>${esc(j.title)}</b> · ${j.duration}s<pre>${esc(j.prompt)}</pre></div></div>`).join('')}</div>`;
+    const credits = creditsText(project, useStore.getState().library || []);
+    if (credits) files.push({ name: 'credits.txt', content: credits });
     files.push({ name: 'prompts.md', content: md }, { name: 'prompts.json', content: JSON.stringify(json, null, 2) }, { name: 'prompts.csv', content: csv }, { name: 'storyboard.html', content: board });
     const out = await api.exportFolder(files, `${project.name} - ${profile.name}`);
     if (out) toast(`Exported to ${out}`, 'good');

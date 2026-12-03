@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('api', {
   // 3D model library
   listModels: () => ipcRenderer.invoke('models:list'),
   readModel: (id) => ipcRenderer.invoke('models:read', id),
+  readAsset: (rel) => ipcRenderer.invoke('asset:read', rel),
   importModels: (kind) => ipcRenderer.invoke('models:import', kind),
   saveModel: (m) => ipcRenderer.invoke('models:save', m),
   updateModel: (id, patch) => ipcRenderer.invoke('models:update', id, patch),
@@ -36,6 +37,11 @@ contextBridge.exposeInMainWorld('api', {
   genVideoPoll: (a) => ipcRenderer.invoke('gen:videoPoll', a),
   genDownload: (a) => ipcRenderer.invoke('gen:download', a),
   transcribe: (a) => ipcRenderer.invoke('stt:transcribe', a),
+  sketchfab: {
+    me: (a) => ipcRenderer.invoke('sketchfab:me', a),
+    search: (a) => ipcRenderer.invoke('sketchfab:search', a),
+    download: (a) => ipcRenderer.invoke('sketchfab:download', a),
+  },
   // updates
   getUpdate: () => ipcRenderer.invoke('update:get'),
   checkUpdate: () => ipcRenderer.invoke('update:check'),

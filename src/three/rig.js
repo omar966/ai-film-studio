@@ -10,11 +10,52 @@ export const BODY_TYPES = [
   { id: 'tall', label: 'Tall', height: 1.95, shoulder: 0.44, hip: 0.2, girth: 0.95, head: 0.115 },
   { id: 'heavy', label: 'Heavy', height: 1.76, shoulder: 0.46, hip: 0.26, girth: 1.45, head: 0.12 },
   { id: 'athletic', label: 'Athletic', height: 1.82, shoulder: 0.5, hip: 0.2, girth: 1.1, head: 0.113 },
-  { id: 'elderly', label: 'Elderly', height: 1.68, shoulder: 0.38, hip: 0.21, girth: 1.05, head: 0.112, hunch: 0.25, hair: 'bun' },
+  { id: 'elderly', label: 'Elderly man', height: 1.7, shoulder: 0.38, hip: 0.21, girth: 1.05, head: 0.112, hunch: 0.18 },
+  { id: 'elderly-woman', label: 'Elderly woman', height: 1.6, shoulder: 0.35, hip: 0.22, girth: 1.0, head: 0.11, hunch: 0.18, hair: 'bun' },
   { id: 'teen', label: 'Teen', height: 1.6, shoulder: 0.35, hip: 0.19, girth: 0.85, head: 0.112 },
   { id: 'child', label: 'Child', height: 1.2, shoulder: 0.27, hip: 0.15, girth: 0.85, head: 0.105 },
+  { id: 'girl', label: 'Girl', height: 1.25, shoulder: 0.27, hip: 0.15, girth: 0.85, head: 0.105, hair: 'long' },
+  { id: 'boy', label: 'Boy', height: 1.3, shoulder: 0.28, hip: 0.15, girth: 0.85, head: 0.105 },
 ];
 export const bodyType = (id) => BODY_TYPES.find((b) => b.id === id) || BODY_TYPES[0];
+
+// Default body for a character: from its model setting, or guessed from gender, age and description.
+const DECADES = { twenties: 20, thirties: 30, forties: 40, fifties: 50, sixties: 60, seventies: 70, eighties: 80, nineties: 90 };
+export function guessYears(age, desc = '') {
+  const a = String(age || '').toLowerCase(), d = String(desc || '').toLowerCase();
+  const num = (s) => { const m = s.match(/\b(\d{1,2})\s*s?\b/); return m ? Number(m[1]) : NaN; };
+  const dec = (s) => { const m = s.match(/\b(twenties|thirties|forties|fifties|sixties|seventies|eighties|nineties)\b/); return m ? DECADES[m[1]] : NaN; };
+  // what the description says wins (you may have edited it), then the age field, then words like "teen" or "elderly"
+  const n = [num((d.match(/\b\d{1,2}\s*-?\s*(?:years?\s*-?\s*old|yo)\b/) || [''])[0]), num((d.match(/\(\s*\d{1,2}s?\s*\)/) || [''])[0]),
+    num((d.match(/\bin (?:his|her|their) (?:early |mid |mid-|late )?\d0s\b/) || [''])[0].replace(/^\D+/, '')), dec(d), num(a), dec(a)].find((x) => !isNaN(x));
+  if (n != null) return n;
+  const t = `${a} ${d}`;
+  if (/\b(teen|teens|teenage|teenager|adolescent)\b/.test(t)) return 15;
+  if (/\b(baby|toddler|child|kid|little (?:boy|girl)|boy|girl|schoolgirl|schoolboy)\b/.test(t) && !/\b(girlfriend|boyfriend)\b/.test(t)) return 9;
+  if (/\b(elderly|old (?:man|woman|lady|fisherman|sailor|farmer|timer)|grandmother|grandfather|grandma|grandpa|granny|aged \d)/.test(t)) return 72;
+  return NaN;
+}
+const FEMALE = /\b(woman|women|girl|mother|lady|daughter|sister|wife|grandmother|grandma|granny|aunt|queen|actress|niece|female|widow|nun|princess|mom|mum)\b/;
+const MALE = /\b(man|men|boy|father|son|brother|husband|grandfather|grandpa|uncle|king|nephew|male|gentleman|widower|monk|priest|prince|dad)\b/;
+export function guessGender(c) {
+  const d = String(c?.description || '').toLowerCase();
+  const f = FEMALE.test(d), m = MALE.test(d);
+  if (f !== m) return f ? 'female' : 'male'; // the description says it (it wins: you may have edited it)
+  if (c?.gender === 'female' || c?.gender === 'male') return c.gender;
+  const sf = /\b(she|her|herself)\b/.test(d), sm = /\b(he|his|him|himself)\b/.test(d);
+  return sf !== sm ? (sf ? 'female' : 'male') : '';
+}
+export function characterModel(c) {
+  if (c?.model) return c.model;
+  const g = guessGender(c);
+  const y = guessYears(c?.age, c?.description);
+  const body = y < 13 ? (g === 'female' ? 'girl' : g === 'male' ? 'boy' : 'child')
+    : y < 18 ? 'teen'
+    : y >= 60 ? (g === 'female' ? 'elderly-woman' : 'elderly')
+    : g === 'female' ? 'woman' : 'man';
+  return { kind: 'mannequin', body };
+}
+
 
 const v = (x, y, z) => new THREE.Vector3(x, y, z).normalize();
 const m = (o) => Object.fromEntries(Object.entries(o).map(([k, d]) => [k, v(...d)]));
@@ -29,9 +70,9 @@ const P = (o) => {
 export const POSES = [
   { id: 'stand', label: 'Stand', dirs: P({ spine: [0, 1, 0], head: [0, 1, 0.02], upperArmL: [0.16, -1, 0], lowerArmL: [0.08, -1, 0.06], upperLegL: [0.05, -1, 0], lowerLegL: [0, -1, 0] }), phrase: 'standing' },
   { id: 'walk', label: 'Walk', dirs: P({ spine: [0, 1, 0.04], head: [0, 1, 0.05], upperArmL: [0.1, -1, -0.38], lowerArmL: [0.08, -1, 0.1], upperArmR: [-0.1, -1, 0.38], lowerArmR: [-0.08, -0.85, 0.6], upperLegL: [0.05, -1, 0.38], lowerLegL: [0, -1, 0.05], upperLegR: [-0.05, -1, -0.3], lowerLegR: [0, -1, -0.55] }), phrase: 'walking' },
-  { id: 'run', label: 'Run', dirs: P({ spine: [0, 1, 0.28], head: [0, 1, 0.2], upperArmL: [0.15, -0.8, -0.7], lowerArmL: [0.05, 0.4, 1], upperArmR: [-0.15, -0.6, 0.8], lowerArmR: [-0.05, 0.9, 0.5], upperLegL: [0.05, -0.6, 0.85], lowerLegL: [0, -1, -0.1], upperLegR: [-0.05, -1, -0.45], lowerLegR: [0, -0.3, -1] }), phrase: 'running' },
+  { id: 'run', label: 'Run', dirs: P({ spine: [0, 1, 0.28], head: [0, 1, 0.2], upperArmL: [0.12, -0.7, -0.7], lowerArmL: [0.05, -0.7, 0.7], upperArmR: [-0.12, -0.85, 0.5], lowerArmR: [-0.1, 0.5, 0.86], upperLegL: [0.05, -0.6, 0.85], lowerLegL: [0, -1, -0.1], upperLegR: [-0.05, -1, -0.45], lowerLegR: [0, -0.3, -1] }), phrase: 'running' },
   { id: 'sit', label: 'Sit (chair)', dirs: P({ spine: [0, 1, -0.06], head: [0, 1, 0.05], upperArmL: [0.18, -1, 0.35], lowerArmL: [0.02, -0.25, 1], upperLegL: [0.12, -0.05, 1], lowerLegL: [0.03, -1, 0.08] }), phrase: 'seated' },
-  { id: 'sit-floor', label: 'Sit (floor)', dirs: P({ spine: [0, 1, -0.15], head: [0, 1, 0.1], upperArmL: [0.3, -1, -0.35], lowerArmL: [0.1, -1, -0.1], upperLegL: [0.2, 0.25, 1], lowerLegL: [0.0, -1, 0.35] }), phrase: 'sitting on the ground' },
+  { id: 'sit-floor', label: 'Sit (floor)', dirs: P({ spine: [0, 1, -0.15], head: [0, 1, 0.1], upperArmL: [0.3, -1, -0.4], lowerArmL: [0.1, -1, -0.15], upperLegL: [0.18, 0.62, 0.76], lowerLegL: [0.02, -0.72, 0.7] }), phrase: 'sitting on the ground' },
   { id: 'kneel', label: 'Kneel', dirs: P({ spine: [0, 1, 0.08], head: [0, 1, 0.15], upperArmL: [0.15, -1, 0.2], lowerArmL: [0.05, -0.6, 1], upperArmR: [-0.15, -1, 0.1], lowerArmR: [-0.05, -1, 0.1], upperLegL: [0.1, -0.05, 1], lowerLegL: [0, -1, 0], upperLegR: [-0.08, -1, 0], lowerLegR: [0, -0.08, -1] }), phrase: 'kneeling' },
   { id: 'crouch', label: 'Crouch', dirs: P({ spine: [0, 1, 0.45], head: [0, 0.8, 0.6], upperArmL: [0.2, -1, 0.5], lowerArmL: [0, -0.5, 1], upperLegL: [0.2, -0.15, 1], lowerLegL: [0, -1, -0.25] }), phrase: 'crouching' },
   { id: 'lie', label: 'Lie down', dirs: P({ spine: [0, 0.05, -1], head: [0, 0.1, -1], upperArmL: [0.35, -0.05, 1], lowerArmL: [0.2, 0, 1], upperLegL: [0.06, 0, 1], lowerLegL: [0, 0, 1] }), phrase: 'lying down' },
@@ -53,7 +94,31 @@ export function mirrorDirs(dirs) {
   for (const k of Object.keys(dirs)) { const d = dirs[k]; out[swapLR(k)] = new THREE.Vector3(-d.x, d.y, d.z); }
   return out;
 }
-export const dirsOf = (pose) => (pose && pose.dirs ? pose.dirs : poseById(pose).dirs);
+// A pose is a preset id ('sit'), a runtime blend ({ dirs }), or a saved custom pose ({ custom: { segment: [x,y,z] }, ground, label })
+export const dirsOf = (pose) => {
+  if (pose && pose.dirs) return pose.dirs;
+  if (pose && pose.custom) {
+    const base = poseById(pose.base || pose.ground || 'stand').dirs;
+    const out = {};
+    for (const k of SEGS) { const a = pose.custom[k]; out[k] = a ? new THREE.Vector3(a[0], a[1], a[2]).normalize() : base[k]?.clone(); }
+    return out;
+  }
+  return poseById(pose).dirs;
+};
+export const SEGMENTS = ['spine', 'head', 'upperArmL', 'lowerArmL', 'upperArmR', 'lowerArmR', 'upperLegL', 'lowerLegL', 'upperLegR', 'lowerLegR'];
+export const toCustom = (dirs, ground = 'stand', label = 'custom pose') => ({ custom: Object.fromEntries(SEGS.filter((k) => dirs[k]).map((k) => [k, [+dirs[k].x.toFixed(3), +dirs[k].y.toFixed(3), +dirs[k].z.toFixed(3)]])), ground, label });
+export const poseLabel = (pose) => (pose && typeof pose === 'object' ? pose.label || (pose.ground ? poseById(pose.ground).phrase : 'posed') : poseById(pose).phrase);
+export const mirrorPose = (pose) => toCustom(mirrorDirs(dirsOf(pose)), pose?.ground || (typeof pose === 'string' ? pose : 'stand'), `${poseLabel(pose)} (mirrored)`);
+
+// Two-bone IK: shoulder/hip S, target T, bone lengths a, b, pole hint -> elbow/knee position
+export function twoBone(S, T, a, b, pole) {
+  const d = Math.min(T.clone().sub(S).length(), (a + b) * 0.999);
+  const u = T.clone().sub(S).normalize();
+  const cosA = Math.max(-1, Math.min(1, (a * a + d * d - b * b) / (2 * a * d || 1)));
+  const sinA = Math.sqrt(1 - cosA * cosA);
+  const p = pole.clone().sub(u.clone().multiplyScalar(pole.dot(u))).normalize();
+  return S.clone().add(u.multiplyScalar(a * cosA)).add(p.multiplyScalar(a * sinA));
+}
 export function blendDirs(a, b, f) {
   const out = {};
   for (const k of SEGS) {
@@ -191,8 +256,26 @@ export function applyPose(charRoot, body, rig, poseId) {
     J.quaternion.copy(_pq.invert().multiply(_wq));
     J.updateMatrixWorld(true);
   }
-  // ground: lowest joint touches the floor (+ a little padding for the foot / body thickness)
   charRoot.updateMatrixWorld(true);
+  // ground: rigged mannequins put their lowest skinned point on the floor, other rigs use the lowest joint + padding
+  const ct = body.userData.contacts;
+  if (ct?.mesh && ct.idx?.length) {
+    let low = Infinity;
+    for (const i of ct.idx) { ct.mesh.getVertexPosition(i, _a); _a.applyMatrix4(ct.mesh.matrixWorld); if (_a.y < low) low = _a.y; }
+    charRoot.getWorldPosition(_b);
+    if (isFinite(low)) {
+      body.position.y += _b.y - low;
+      // children on a normal chair: their legs are too short to reach the floor, so they sit up on the seat with feet dangling
+      const thigh = rig.upperLegL || rig.upperLegR;
+      if (poseId === 'sit' && thigh) {
+        charRoot.updateMatrixWorld(true);
+        thigh.getWorldPosition(_a);
+        const under = _a.y - _b.y - 0.08 * (body.userData.height || 1.75) / 1.75;
+        if (under < 0.4) body.position.y += 0.44 - under;
+      }
+      return;
+    }
+  }
   let minY = Infinity;
   for (const k of ['footL', 'footR', 'lowerLegL', 'lowerLegR', 'handL', 'handR', 'hips', 'head', 'headTop', 'neck', 'upperLegL', 'upperLegR']) {
     if (!rig[k]) continue;

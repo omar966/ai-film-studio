@@ -1,5 +1,5 @@
 // Camera math: turns film language (size, angle, lens, move) into 3D camera keyframes, and back.
-import { SHOT_SIZES } from './vocab.js';
+import { SHOT_SIZES, LENSES } from './vocab.js';
 import { sampleCameraKeys } from './anim.js';
 
 const DEG = Math.PI / 180;
@@ -18,6 +18,12 @@ const flat = (a) => [a[0], 0, a[2]];
 export const round3 = (a) => a.map((n) => Math.round(n * 1000) / 1000);
 
 export const front = (rot) => [Math.sin(rot), 0, Math.cos(rot)];
+// Which side of a line (given by its normal n) a direction points to: 1, -1, or 0 when it is on the line
+const sideOf = (n, d) => { const k = n[0] * d[0] + n[2] * d[2]; return Math.abs(k) < 1e-3 * Math.hypot(n[0], n[2]) ? 0 : Math.sign(k); };
+// The 180-degree rule: the side of the action we film from is where the previous shot's camera was (layout.lineRef),
+// or the audience (+z) for the first shot
+const lineRefFrom = (layout, at) => (layout.lineRef ? [layout.lineRef[0] - at.x, 0, layout.lineRef[2] - at.z] : [0, 0, 1]);
+const FOLLOW = ['tracking-forward', 'tracking-back', 'truck-left', 'truck-right', 'pan-left', 'pan-right'];
 
 // Default blocking for a scene: characters placed so they relate to each other.
 export function autoBlocking(ids) {
@@ -48,7 +54,7 @@ function subjectsOf(shot, layout) {
 // Compute camera start/end from the shot's film language.
 export function computeCamera(shot, layout, aspect = 16 / 9, heights = {}) {
   const size = SHOT_SIZES.find((s) => s.id === shot.size) || SHOT_SIZES[4];
-  const lens = shot.lens || 35;
+  let lens = shot.lens || 35;
   const subs = subjectsOf(shot, layout);
   const allChars = Object.entries(layout.characters || {}).map(([id, c]) => ({ id, ...c }));
   let center = v(0, 0, 0), facing = v(0, 0, 1);
@@ -85,6 +91,15 @@ export function computeCamera(shot, layout, aspect = 16 / 9, heights = {}) {
   const dist = (frameH / 2) / Math.tan(vfov(lens) / 2);
   const yawOffset = subs.length === 1 && allChars.length > 1 ? 20 * DEG : subs.length === 1 ? 12 * DEG : 0;
   let dir = rotY(facing, yawOffset);
+  if (subs.length === 1 && allChars.length > 1) {
+    // a single on someone in a scene with others: stay on the same side of the line between them as the shot before
+    const S = subs[0];
+    const o = allChars.filter((c) => c.id !== S.id).sort((p, q) => Math.hypot(p.x - S.x, p.z - S.z) - Math.hypot(q.x - S.x, q.z - S.z))[0];
+    const n = [o.z - S.z, 0, -(o.x - S.x)];
+    const want = sideOf(n, lineRefFrom(layout, S));
+    const alt = rotY(facing, -yawOffset);
+    if (want && sideOf(n, dir) !== want && sideOf(n, alt) === want) dir = alt;
+  }
   let pos, roll = 0, tgt = target;
   const camEye = ['MCU', 'CU', 'ECU', 'INS'].includes(size.id) ? targetY : Math.max(targetY, Math.min(1.55, targetY * 1.4));
 
@@ -98,12 +113,53 @@ export function computeCamera(shot, layout, aspect = 16 / 9, heights = {}) {
     case 'pov': {
       const A = subs[0];
       const B = subs[1] || allChars.filter((c) => !A || c.id !== A.id).sort((p, q) => Math.hypot(p.x - (A?.x || 0), p.z - (A?.z || 0)) - Math.hypot(q.x - (A?.x || 0), q.z - (A?.z || 0)))[0];
-      if (A && B) {
+      if (A && B && size.id !== 'INS') {
         const a = v(A.x, 0, A.z), b = v(B.x, 0, B.z);
         const ab = norm(sub(b, a));
-        const side = [ab[2], 0, -ab[0]];
-        tgt = v(A.x, 1.52, A.z);
-        pos = shot.angle === 'pov' ? add(add(b, mul(ab, -0.22)), v(0, 1.62, 0)) : add(add(b, mul(ab, 0.95)), add(mul(side, 0.55), v(0, 1.7, 0)));
+        // eye lines follow each one's height and pose (a child, someone seated)
+        const lower = (c) => { const p = c.pose && typeof c.pose === 'object' ? c.pose.ground : c.pose; return ['sit', 'kneel', 'crouch'].includes(p) ? 0.7 : p === 'sit-floor' ? 0.5 : p === 'lie' ? 0.25 : 1; };
+        const hA = (heights[String(A.id).split('@')[0]] || 1.75) / 1.75, hB = (heights[String(B.id).split('@')[0]] || 1.75) / 1.75;
+        const kA = hA * lower(A), kB = hB * lower(B);
+        if (shot.angle === 'pov') { tgt = v(A.x, 1.52 * kA, A.z); pos = add(add(b, mul(ab, -0.22)), v(0, 1.62 * kB, 0)); break; }
+        // Over the shoulder: the camera stays behind B, on the same side of the line between them as the shot before
+        // (or the audience's side), so cutting between the two reverse angles keeps everyone on their side of the screen.
+        let side = [ab[2], 0, -ab[0]];
+        const want = sideOf(side, lineRefFrom(layout, { x: (A.x + B.x) / 2, z: (A.z + B.z) / 2 }));
+        if (want) side = mul(side, want);
+        const fH = size.frameH * Math.max(0.3, hA) ** (['CU', 'ECU', 'MCU', 'MS', 'MWS', 'FS'].includes(size.id) ? 1 : 0.5);
+        const dAB = Math.max(0.3, Math.hypot(b[0] - a[0], b[2] - a[2]));
+        const behind = 0.42 * Math.max(0.6, hB);
+        const distFor = (mm) => ((fH / 2) * mm) / 12; // distance at which this lens gives the size
+        let D = distFor(lens);
+        if (D < dAB + behind) {
+          // from behind B, this size needs a longer lens (a long-lens over-the-shoulder)
+          const need = (lens * (dAB + behind)) / D;
+          lens = Math.max(lens, LENSES.find((l) => l >= need * 0.97) || LENSES[LENSES.length - 1]);
+          D = Math.max(dAB + behind, distFor(lens));
+        }
+        const e = D - dAB; // how far behind B
+        const camY = 1.62 * kB + 0.06; // just above B's eyes
+        const yA = size.y * kA;
+        // which part of B can be in frame: shoulders on looser sizes, only the back of the head on tight ones
+        const bandLow = camY + e * Math.tan(Math.atan2(yA - camY, D) - vfov(lens) / 2);
+        const fB = front(B.rot || 0), across = Math.abs(fB[0] * ab[0] + fB[2] * ab[2]);
+        const w = (bandLow < 1.45 * kB ? 0.12 + 0.09 * across : 0.085) * hB;
+        // composition: A a little off centre, B's near edge about a third in from the other side
+        const H = Math.min(3, (aspect * 12) / lens); // tan of half the horizontal field
+        const dA = Math.atan(0.24 * H), dB = Math.atan(0.34 * H);
+        const gap = (s) => Math.atan((s - w) / e) - Math.atan(s / D); // angle between A and B's near edge
+        let s = 0, best = -Infinity;
+        for (let t = 0, max = Math.max(1.2, 0.6 * e); t <= max + 1e-9; t += 0.01) {
+          const g = gap(t);
+          if (g >= dA + dB) { s = t; best = g; break; }
+          if (g > best) { best = g; s = t; }
+        }
+        pos = add(add(a, mul(ab, D)), add(mul(side, s), v(0, camY, 0)));
+        const toA = sub(a, flat(pos));
+        const off = Math.max(0, Math.min(dA, (best * dA) / (dA + dB)));
+        const r1 = rotY(toA, off), r2 = rotY(toA, -off);
+        const aim = r1[0] * side[0] + r1[2] * side[2] < r2[0] * side[0] + r2[2] * side[2] ? r1 : r2; // turn away from B
+        tgt = [pos[0] + aim[0], yA, pos[2] + aim[2]];
         break;
       }
       pos = add(target, mul(dir, dist)); pos[1] = camEye; break;
@@ -127,7 +183,11 @@ export function computeCamera(shot, layout, aspect = 16 / 9, heights = {}) {
     case 'tilt-down': end = { ...start, target: add(start.target, v(0, -Math.max(0.8, len(toCam) * 0.4), 0)) }; break;
     case 'truck-left': end = { ...start, pos: add(start.pos, mul(left, 1.8)), target: add(start.target, mul(left, 1.8)) }; break;
     case 'truck-right': end = { ...start, pos: add(start.pos, mul(left, -1.8)), target: add(start.target, mul(left, -1.8)) }; break;
-    case 'tracking-forward': end = { ...start, pos: add(start.pos, mul(d, 2)), target: add(start.target, mul(d, 2)) }; break;
+    case 'tracking-forward': {
+      // never drive through the people we are looking at
+      const step = Math.max(0, Math.min(2, len(flat(toCam)) - 0.9));
+      end = { ...start, pos: add(start.pos, mul(d, step)), target: add(start.target, mul(d, step)) }; break;
+    }
     case 'tracking-back': end = { ...start, pos: add(start.pos, mul(d, -2)), target: add(start.target, mul(d, -2)) }; break;
     case 'orbit-left': case 'orbit-right':
       end = { ...start, pos: add(start.target, rotY(toCam, (shot.movement === 'orbit-left' ? -50 : 50) * DEG)) }; break;
@@ -142,6 +202,31 @@ export function computeCamera(shot, layout, aspect = 16 / 9, heights = {}) {
       end = { ...base, pos: add(base.pos, v(0, 2, 0)) }; break;
     }
     default: break;
+  }
+  // someone the shot is about walks or runs somewhere: moving cameras go with them
+  const fol = layout.follow;
+  if (fol && FOLLOW.includes(shot.movement) && Math.hypot(fol.x1 - fol.x0, fol.z1 - fol.z0) > 0.5) {
+    const u = norm([fol.x1 - fol.x0, 0, fol.z1 - fol.z0]);
+    const dH = Math.max(0.9, len(flat(toCam)));
+    const yC = start.pos[1], yT = start.target[1];
+    // view direction: behind them (tracking forward), in front leading them (tracking back), or beside them (truck / pan)
+    const f = shot.movement === 'tracking-forward' ? u : shot.movement === 'tracking-back' ? mul(u, -1)
+      : /left$/.test(shot.movement) ? [-u[2], 0, u[0]] : [u[2], 0, -u[0]];
+    const at = (x, z) => ({ ...start, pos: [x - f[0] * dH, yC, z - f[2] * dH], target: [x, yT, z] });
+    if (/^pan/.test(shot.movement)) {
+      // the camera stays beside the middle of the path and turns with them
+      const mid = at((fol.x0 + fol.x1) / 2, (fol.z0 + fol.z1) / 2);
+      start = { ...mid, target: [fol.x0, yT, fol.z0] };
+      end = { ...mid, target: [fol.x1, yT, fol.z1] };
+    } else { start = at(fol.x0, fol.z0); end = at(fol.x1, fol.z1); }
+  }
+  // terrain: lift everything to the subjects' ground height, keep the camera above the ground
+  const ga = layout.groundAt;
+  if (ga) {
+    const pts = subs.length ? subs : [{ x: center[0], z: center[2] }];
+    const gy = pts.reduce((n, s) => n + ga(s.x, s.z), 0) / pts.length;
+    const lift = (k) => { k.pos = [k.pos[0], k.pos[1] + gy, k.pos[2]]; k.target = [k.target[0], k.target[1] + gy, k.target[2]]; const floor = ga(k.pos[0], k.pos[2]) + 0.35; if (k.pos[1] < floor) k.pos[1] = floor; return k; };
+    start = lift({ ...start }); end = lift({ ...end });
   }
   const fix = (k) => ({ pos: round3(k.pos), target: round3(k.target), lens: k.lens, roll: k.roll || 0 });
   return { start: fix(start), end: fix(end), handheld: shot.movement === 'handheld' ? 1 : 0, easing: shot.movement === 'whip-pan' ? 'snap' : 'smooth' };

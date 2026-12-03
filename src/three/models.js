@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { api } from '../api.js';
+import { unzipSync, strFromU8 } from 'fflate';
 
 const loaded = new Map();   // id -> { scene, animations, meta } | { error }
 const pending = new Map();  // id -> Promise
@@ -26,6 +27,23 @@ export function loadModel(id) {
       const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
       let scene, animations = [];
       if (meta.ext === 'fbx') { scene = new FBXLoader().parse(buf, ''); animations = scene.animations || []; }
+      else if (meta.ext === 'zip') {
+        // a glTF archive (Sketchfab): resolve scene.gltf's external files from the zip
+        const files = unzipSync(new Uint8Array(buf));
+        const gltfPath = Object.keys(files).find((f) => f.toLowerCase().endsWith('.gltf'));
+        const glbPath = Object.keys(files).find((f) => f.toLowerCase().endsWith('.glb'));
+        if (glbPath) { const b2 = files[glbPath]; const g = await new GLTFLoader().parseAsync(b2.buffer.slice(b2.byteOffset, b2.byteOffset + b2.byteLength), ''); scene = g.scene; animations = g.animations || []; }
+        else {
+          if (!gltfPath) throw new Error('No glTF file in this archive');
+          const root = gltfPath.includes('/') ? gltfPath.slice(0, gltfPath.lastIndexOf('/') + 1) : '';
+          const urls = {};
+          for (const [f, data] of Object.entries(files)) urls[f.slice(root.length)] = URL.createObjectURL(new Blob([data]));
+          const manager = new THREE.LoadingManager();
+          manager.setURLModifier((u) => { const k = decodeURIComponent(u.replace(/^(\.\/)+/, '')); return urls[k] || urls[k.split('/').pop()] || u; });
+          const g = await new GLTFLoader(manager).parseAsync(strFromU8(files[gltfPath]), '');
+          scene = g.scene; animations = g.animations || [];
+        }
+      }
       else { const g = await new GLTFLoader().parseAsync(buf, ''); scene = g.scene; animations = g.animations || []; }
       scene.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; if (o.material) o.material.side = THREE.FrontSide; o.frustumCulled = false; } });
       const out = { scene, animations, meta };

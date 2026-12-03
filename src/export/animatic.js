@@ -10,6 +10,7 @@ import { layoutAt } from '../film/anim.js';
 import { lookById, aspectValue } from '../film/vocab.js';
 import { titleCase } from './promptBuilder.js';
 import { sceneLighting, locationSet } from '../three/lighting.js';
+import { shotLayout } from '../film/setup.js';
 
 const even = (n) => Math.max(2, Math.round(n / 2) * 2);
 const tc = (sec, fps) => { const f = Math.floor(sec * fps); const s = Math.floor(f / fps); return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}:${String(f % fps).padStart(2, '0')}`; };
@@ -123,7 +124,7 @@ export async function renderAnimatic(project, shots, opts = {}, onProgress, isCa
     for (let si = 0; si < shots.length; si++) {
       const shot = shots[si];
       const scene = project.scenes.find((s) => s.id === shot.sceneId);
-      const layout = project.layouts[shot.sceneId] || { characters: {}, props: [] };
+      const layout = shotLayout(project, shot);
       const set = locationSet(project, shot.sceneId);
       if (opts.cards && (si === 0 || shots[si - 1].sceneId !== shot.sceneId)) {
         drawCard(g, W, H, `Scene ${scene?.number}`, scene?.heading || '');
@@ -154,7 +155,7 @@ export async function renderAnimatic(project, shots, opts = {}, onProgress, isCa
           world.setLighting(renderer, sceneLighting(project, shot.sceneId));
           applyKey(cam, sampleCamera(shot.camera, t), aspect);
           renderer.render(world.scene, cam);
-          g.filter = look.mono ? 'grayscale(1) contrast(1.15)' : 'none';
+          g.filter = look.grade && look.grade !== 'none' ? look.grade : look.mono ? 'grayscale(1) contrast(1.15)' : 'none';
           g.drawImage(renderer.domElement, 0, 0, W, H);
           g.filter = 'none';
         }

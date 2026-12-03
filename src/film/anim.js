@@ -62,6 +62,7 @@ function withPose(state, a, b, f, dist, duration, moving, tSec = 0) {
   const pa = a.pose || 'stand', pb = b.pose || pa;
   if (String(pa).startsWith('clip:')) return { ...state, pose: `clip:${pa.split(':')[1]}:${tSec.toFixed(3)}` };
   const gait = (p) => (p === 'walk' || p === 'run') && moving;
+  if (pa && typeof pa === 'object' && pa.custom && pa === pb) return { ...state, pose: pa };
   const stride = (p) => (p === 'run' ? 1.6 : 0.75);
   let dirsA = gait(pa) ? gaitDirs(pa, (dist / stride(pa)) * Math.PI) : dirsOf(pa);
   if (pa === pb) return { ...state, pose: gait(pa) ? { dirs: dirsA, ground: pa } : pa };
@@ -113,12 +114,16 @@ export function framingLayout(layout, shot) {
   const a = layoutAt(layout, shot, 0), b = layoutAt(layout, shot, 1);
   const chars = { ...a.characters };
   const subjects = [];
+  let follow = null; // the first subject who travels: tracking, trucking and panning cameras go with them
   const subs = shot.subjects?.length ? shot.subjects : Object.keys(a.characters || {});
   for (const id of subs) {
     const p0 = a.characters[id], p1 = b.characters[id];
     if (!p0) continue;
-    if (p1 && Math.hypot(p1.x - p0.x, p1.z - p0.z) > 0.5) chars[id] = { ...p1 }; // frame where the action lands
+    if (p1 && Math.hypot(p1.x - p0.x, p1.z - p0.z) > 0.5) {
+      chars[id] = { ...p1 }; // frame where the action lands
+      if (!follow) follow = { id, x0: p0.x, z0: p0.z, x1: p1.x, z1: p1.z };
+    }
     subjects.push(id);
   }
-  return { layout: { ...a, characters: chars }, shot: { ...shot, subjects } };
+  return { layout: { ...a, characters: chars, follow }, shot: { ...shot, subjects } };
 }

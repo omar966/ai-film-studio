@@ -1,9 +1,11 @@
 // Builds the 3D previz world for a scene: set, light (from the art-direction look), mannequins, props.
 import * as THREE from 'three';
 import { vfovDeg } from '../film/camera.js';
-import { buildMannequin, findRig, applyPose, bodyType } from './rig.js';
+import { buildMannequin, findRig, applyPose, bodyType, dirsOf, characterModel } from './rig.js';
 import { getLoaded, loadModel, instantiate } from './models.js';
+import { instantiateMannequin, loadMannequin, mannequinReady, mannequinFailed } from './mannequins.js';
 import { environmentFor, makeLight, placeLight } from './lighting.js';
+import { buildTerrain, terrainHeight } from './terrain.js';
 
 export const LABEL_LAYER = 1;   // only the director view sees labels and gizmos
 const DEG = Math.PI / 180;
@@ -38,16 +40,7 @@ export function textSprite(text, color = '#ffffff') {
 
 const shade = (hex, k) => { const c = new THREE.Color(hex); c.multiplyScalar(k); return c; };
 
-// Default body for a character: from its model setting, or guessed from its description.
-export function characterModel(c) {
-  if (c?.model) return c.model;
-  const d = `${c?.description || ''} ${c?.age || ''}`.toLowerCase();
-  const body = /\b(child|kid|boy|girl|\d\s*-?year-old)\b/.test(d) && !/\b(30|40|50|60|70)s\b/.test(d) ? 'child'
-    : /\b(old|elderly|60s|70s|80s|grandm|grandf)\b/.test(d) ? 'elderly'
-    : /\b(teen|teenage)/.test(d) ? 'teen'
-    : /\b(woman|female|girl|she|her|mother|lady)\b/.test(d) ? 'woman' : 'man';
-  return { kind: 'mannequin', body };
-}
+export { characterModel } from './rig.js';
 
 // A posed character: group (placed by blocking) > body (model) + floor ring, facing arrow, label.
 export function makeCharacter(info, pose = 'stand', onAsset) {
@@ -61,6 +54,12 @@ export function makeCharacter(info, pose = 'stand', onAsset) {
       body = instantiate(model.modelId, { height: model.height || bodyType(model.body).height, yaw: model.yaw || 0 });
       rig = findRig(body);
     } else loadModel(model.modelId).then((r) => r && !r.error && onAsset?.());
+  }
+  if (!body && model.kind === 'mannequin') {
+    const bt = bodyType(model.body);
+    body = instantiateMannequin(model.body, { color, height: model.height || bt.height, skin: info?.skin, hair: info?.hair, hunch: bt.hunch || 0 });
+    if (body) rig = findRig(body);
+    else if (!mannequinFailed(model.body)) loadMannequin(model.body).then((r) => r && onAsset?.());
   }
   if (!body) { body = buildMannequin(model.kind === 'mannequin' ? model.body : 'man', color, model.height); rig = findRig(body); }
   g.add(body);
@@ -86,7 +85,7 @@ export function setPose(g, pose = 'stand') {
     mixer.setTime(Number(t || 0));
     return;
   }
-  if (rig) applyPose(g, body, rig, pose);
+  if (rig) applyPose(g, body, rig, pose && pose.custom ? { dirs: dirsOf(pose), ground: pose.ground || 'stand' } : pose);
 }
 
 export function makeProp(type, palette = ['#888', '#666', '#aaa']) {
@@ -120,6 +119,8 @@ export function makeProp(type, palette = ['#888', '#666', '#aaa']) {
     case 'stairs': for (let i = 0; i < 8; i++) box(1.2, 0.18, 0.28, 0, 0.09 + i * 0.18, -i * 0.28, m2); break;
     case 'fence': for (let i = -2; i <= 2; i++) box(0.08, 1.1, 0.08, i * 0.75, 0.55, 0, m2); box(3.1, 0.08, 0.05, 0, 0.9, 0); box(3.1, 0.08, 0.05, 0, 0.4, 0); break;
     case 'rock': { const r = new THREE.Mesh(new THREE.DodecahedronGeometry(0.7, 0), new THREE.MeshStandardMaterial({ color: '#6d6a63', flatShading: true })); r.scale.set(1.3, 0.7, 1); r.position.y = 0.4; r.castShadow = true; g.add(r); } break;
+    case 'ball': { const b = new THREE.Mesh(new THREE.SphereGeometry(0.22, 32, 24), new THREE.MeshStandardMaterial({ color: '#9a9a9a', roughness: 0.85 })); b.position.y = 1.15; b.castShadow = true; g.add(b); cyl(0.02, 0.02, 0.95, 0, 0.47, 0, m2); } break;
+    case 'chromeball': { const b = new THREE.Mesh(new THREE.SphereGeometry(0.22, 32, 24), new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.04, metalness: 1 })); b.position.y = 1.15; b.castShadow = true; g.add(b); cyl(0.02, 0.02, 0.95, 0, 0.47, 0, m2); } break;
     case 'tv': box(1.2, 0.7, 0.06, 0, 1.2, 0, new THREE.MeshStandardMaterial({ color: '#111', emissive: '#223', roughness: 0.2 })); break;
     case 'railing': for (let i = -3; i <= 3; i++) cyl(0.025, 0.025, 1.05, i * 0.5, 0.52, 0, m2, 8); box(3.1, 0.05, 0.06, 0, 1.05, 0, m2); break;
     default: box(0.8, 0.8, 0.8, 0, 0.4, 0);
@@ -160,6 +161,7 @@ export class World {
     this.sig = '';
     this.lightGroup = new THREE.Group();
     this.scene.add(this.lightGroup);
+    this.backdropTex = new Map();
     this.lights = new Map();
     this.lookLevels = { key: 1, fill: 1, hemi: 1 };
   }
@@ -170,7 +172,7 @@ export class World {
     const setReady = set?.modelId ? !!getLoaded(set.modelId) : false;
     if (set?.modelId && !setReady) loadModel(set.modelId).then((r) => r && !r.error && this.onAsset?.());
     const propsReady = (set?.props || []).every((p) => p.type !== 'model' || getLoaded(p.modelId));
-    const sig = `${look.id}|${(look.palette || []).join('')}|${intExt}|${time}|${set?.modelId || ''}|${set?.size || ''}|${setReady}|${JSON.stringify(room)}|${JSON.stringify(set?.props || [])}|${propsReady}`;
+    const sig = `${look.id}|${(look.palette || []).join('')}|${intExt}|${time}|${set?.modelId || ''}|${set?.size || ''}|${setReady}|${JSON.stringify(room)}|${JSON.stringify(set?.props || [])}|${propsReady}|${JSON.stringify(set?.terrain || null)}|${set?.yaw || 0}|${JSON.stringify(set?.offset || null)}|${set?.hideRoom ? 1 : 0}|${set?.backdrop ? `${set.backdrop.mode}:${set.backdrop.dataUrl?.length}:${set.backdrop.dist || 0}:${set.backdrop.scale || 1}:${this.backdropTex.has(set.backdrop.dataUrl)}` : ''}`;
     if (sig === this.sig) return;
     this.sig = sig;
     const tod = timeOfDay(time);
@@ -180,14 +182,14 @@ export class World {
     if (night && !['neo-noir', 'neon-80s'].includes(look.id)) { skyTop = '#05070d'; skyBot = new THREE.Color(look.fog).multiplyScalar(0.25).getStyle(); }
     if (tod === 'dusk' || tod === 'dawn') skyBot = new THREE.Color(skyBot).lerp(new THREE.Color('#ff9a5a'), 0.45).getStyle();
     this.scene.background = gradientTexture(new THREE.Color(skyTop).getStyle(), new THREE.Color(skyBot).getStyle());
-    this.scene.fog = ext ? new THREE.Fog(new THREE.Color(skyBot), 18, 90) : null;
+    this.scene.fog = ext ? new THREE.Fog(new THREE.Color(skyBot), 18 / (1 + (look.haze || 0) * 2), 90 / (1 + (look.haze || 0) * 2)) : look.haze ? new THREE.Fog(new THREE.Color(skyBot), 4, 30 / look.haze) : null;
 
     this.hemi.color.set(look.sky[1]); this.hemi.groundColor.set(look.ground);
     this.hemi.intensity = (night ? 0.35 : 1) * (0.6 + look.ambient * 1.4);
     this.key.color.set(look.key);
     this.key.intensity = night ? 1.1 : tod === 'day' ? 2.6 : 2.0;
-    const elev = tod === 'day' ? 55 : tod === 'night' ? 40 : 12;
-    const az = 35;
+    const elev = look.keyElev != null ? (tod === 'day' ? look.keyElev : tod === 'night' ? Math.min(look.keyElev, 40) : Math.min(look.keyElev, 14)) : tod === 'day' ? 55 : tod === 'night' ? 40 : 12;
+    const az = look.keyAz ?? 35;
     this.key.position.set(Math.cos(elev * DEG) * Math.sin(az * DEG) * 20, Math.sin(elev * DEG) * 20, Math.cos(elev * DEG) * Math.cos(az * DEG) * 20);
     this.fill.color.set(look.fill); this.fill.intensity = night ? 0.9 : 0.55;
     this.fill.position.set(-12, 6, -8);
@@ -198,12 +200,15 @@ export class World {
     // rebuild set
     this.setGroup.clear();
     const groundMat = new THREE.MeshStandardMaterial({ color: look.ground, roughness: 0.95 });
-    if (ext) {
+    this.terrain = ext && set?.terrain ? set.terrain : null;
+    if (this.terrain) {
+      this.setGroup.add(buildTerrain(this.terrain, look));
+    } else if (ext) {
       const ground = new THREE.Mesh(new THREE.PlaneGeometry(300, 300), groundMat);
       ground.rotation.x = -Math.PI / 2; ground.receiveShadow = true; this.setGroup.add(ground);
       const grid = new THREE.GridHelper(60, 60, new THREE.Color(look.ground).multiplyScalar(1.6), new THREE.Color(look.ground).multiplyScalar(1.25));
       grid.position.y = 0.005; grid.material.transparent = true; grid.material.opacity = 0.35; this.setGroup.add(grid);
-    } else if (setReady) {
+    } else if (setReady && set.hideRoom !== false) {
       const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), groundMat);
       floor.rotation.x = -Math.PI / 2; floor.position.y = -0.01; floor.receiveShadow = true; this.setGroup.add(floor);
     } else {
@@ -216,16 +221,35 @@ export class World {
       const grid = new THREE.GridHelper(Math.max(RW, RD), Math.round(Math.max(RW, RD)), '#000000', '#000000');
       grid.position.y = 0.004; grid.material.transparent = true; grid.material.opacity = 0.12; this.setGroup.add(grid);
     }
+    // backdrop: a photo or generated image behind the set (wall card, full-screen background or 360 surround)
+    const bd = set?.backdrop;
+    if (bd?.dataUrl) {
+      const tex = this.backdropTex.get(bd.dataUrl);
+      if (!tex) {
+        new THREE.TextureLoader().load(bd.dataUrl, (t2) => { t2.colorSpace = THREE.SRGBColorSpace; this.backdropTex.set(bd.dataUrl, t2); this.sig = ''; this.onAsset?.(); });
+      } else if (bd.mode === 'screen') {
+        this.scene.background = tex; this.bgLook = tex;
+      } else if (bd.mode === '360') {
+        tex.mapping = THREE.EquirectangularReflectionMapping; this.scene.background = tex; this.bgLook = tex;
+      } else {
+        const img = tex.image; const asp = img && img.width ? img.width / img.height : 16 / 9;
+        const dist = bd.dist || (ext ? 60 : (room.d / 2) - 0.02);
+        const hgt = (bd.scale || 1) * (ext ? dist * 0.7 : room.h);
+        const card = new THREE.Mesh(new THREE.PlaneGeometry(hgt * asp, hgt), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, fog: false }));
+        card.position.set(0, ext ? hgt / 2 - (bd.sink ?? hgt * 0.12) : hgt / 2, -dist);
+        this.setGroup.add(card);
+      }
+    }
     // the location's own set dressing (built from its photos or in the set editor)
     for (const p of set?.props || []) {
       let o = p.type === 'model' ? instantiate(p.modelId, { size: p.size || 1.5 }) : makeProp(p.type, look.palette);
       if (p.type === 'model' && !o) { loadModel(p.modelId).then((r) => r && !r.error && this.onAsset?.()); continue; }
-      o.position.set(p.x, 0, p.z); o.rotation.y = p.rot || 0; if (p.type !== 'model') o.scale.setScalar(p.scale || 1);
+      o.position.set(p.x, this.groundAt(p.x, p.z), p.z); o.rotation.y = p.rot || 0; if (p.type !== 'model') o.scale.setScalar(p.scale || 1);
       this.setGroup.add(o);
     }
     if (setReady) {
       const m = instantiate(set.modelId, { size: set.size || 14 });
-      if (m) { m.rotation.y = ((set.yaw || 0) * Math.PI) / 180; this.setGroup.add(m); }
+      if (m) { m.rotation.y = ((set.yaw || 0) * Math.PI) / 180; if (set.offset) m.position.set(set.offset.x || 0, set.offset.y || 0, set.offset.z || 0); this.setGroup.add(m); }
     }
     this.palette = look.palette;
   }
@@ -259,6 +283,8 @@ export class World {
     }
   }
 
+  groundAt(x, z) { return this.terrain ? terrainHeight(this.terrain, x, z) : 0; }
+
   setLayout(layout, characters) {
     const chars = layout?.characters || {};
     const wanted = new Set(Object.keys(chars));
@@ -266,7 +292,7 @@ export class World {
     for (const [id, pos] of Object.entries(chars)) {
       const info = characters.find((c) => c.id === id);
       const model = characterModel(info);
-      const ready = model.kind !== 'file' || !!getLoaded(model.modelId);
+      const ready = model.kind === 'file' ? !!getLoaded(model.modelId) : mannequinReady(model.body);
       const sig = `${info?.name}|${info?.color}|${JSON.stringify(model)}|${ready}`;
       let obj = this.chars.get(id);
       if (!obj || obj.userData.sig !== sig) {
@@ -275,7 +301,7 @@ export class World {
         Object.assign(obj.userData, { kind: 'character', id, sig });
         this.chars.set(id, obj); this.dynGroup.add(obj);
       }
-      obj.position.set(pos.x, 0, pos.z); obj.rotation.y = pos.rot || 0;
+      obj.position.set(pos.x, this.groundAt(pos.x, pos.z), pos.z); obj.rotation.y = pos.rot || 0;
       if (obj.userData.pose !== (pos.pose || 'stand') || obj.userData.posedRot !== obj.rotation.y) { setPose(obj, pos.pose || 'stand'); obj.userData.posedRot = obj.rotation.y; }
     }
     const props = layout?.props || [];
@@ -291,7 +317,7 @@ export class World {
         obj.userData = { ...obj.userData, kind: 'prop', id: p.id, type: p.type, psig };
         this.props.set(p.id, obj); this.dynGroup.add(obj);
       }
-      obj.position.set(p.x, 0, p.z); obj.rotation.y = p.rot || 0; if (p.type !== 'model') obj.scale.setScalar(p.scale || 1);
+      obj.position.set(p.x, this.groundAt(p.x, p.z), p.z); obj.rotation.y = p.rot || 0; if (p.type !== 'model') obj.scale.setScalar(p.scale || 1);
     }
   }
 }

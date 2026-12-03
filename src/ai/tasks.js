@@ -4,16 +4,25 @@ import { useStore, update, getProject } from '../store.js';
 import { LOOKS, CAMERA_STYLES, COVERAGE, PACING, LENS_FEEL, TEXTURES, ASPECTS, GENRES, SHOT_SIZES, ANGLES, MOVEMENTS, lookById } from '../film/vocab.js';
 import { POSES } from '../three/rig.js';
 import { ENV_PRESETS, LIGHT_SETUPS, buildSetup, heightsOf, locationSet } from '../three/lighting.js';
+import { describeTerrain, TERRAIN_FEATURES, GROUNDS } from '../three/terrain.js';
 import { TOOL_DOCS, sceneState, applyTools } from './sceneTools.js';
 import { PROP_TYPES } from '../film/vocab.js';
-import { BODY_TYPES } from '../three/rig.js';
+import { BODY_TYPES, SEGMENTS, dirsOf, toCustom, poseLabel } from '../three/rig.js';
+import { renderFrame } from '../three/thumbs.js';
+import { characterModel } from '../three/world.js';
+import { computeCamera as camFor } from '../film/camera.js';
 import { photoToPlan } from '../film/photoPlan.js';
+import { sketchfabReady, searchModels, downloadModel } from './sketchfab.js';
+import { generateBackdrop, mediaSettings } from './media.js';
 import { canSee } from './run.js';
-import { layoutAt, framingLayout } from '../film/anim.js';
-import { computeCamera, describeMove } from '../film/camera.js';
-import { aspectValue } from '../film/vocab.js';
+import { api } from '../api.js';
+import { layoutAt } from '../film/anim.js';
+import { shotLayout, blockingOf, makeOwn, isOwn } from '../film/setup.js';
+import { describeMove } from '../film/camera.js';
 import { reframe } from '../film/shotOps.js';
 import { mergeBible, heuristicBible, heuristicShots, normalizeShot, setSceneShots, sceneCharacterIds, ensureLayout, recomputeRefSlots } from '../film/breakdown.js';
+import { sceneBeats, beatCoverage, shotBeforeBeat } from '../film/beats.js';
+import { planFromAI, addPlannedShot, frameShot } from '../film/plan.js';
 
 const scriptBlock = (project, maxChars = 120000) => {
   let out = '';
@@ -106,6 +115,7 @@ Return ONLY JSON, no prose:
     "aliases": ["other names used for them"],
     "role": "lead" | "supporting" | "minor" | "extra",
     "age": "e.g. early 30s",
+    "gender": "female" | "male" | "" (only if the script makes it clear),
     "description": "visual description for consistent AI generation: age, ethnicity if stated, build, face, hair, distinctive features. No clothing.",
     "scenes": [scene numbers where they appear],
     "costumes": [{"name": "short outfit name", "description": "garments, colors, materials, condition, accessories", "scenes": [scene numbers]}]
@@ -143,46 +153,172 @@ export function quickShots(sceneId) {
   });
 }
 
+// Shot planning with blocking: every shot says whether it is the same moment from a new angle, continues the action,
+// or is a new setup, where people start and where they move. That is what lets shots carry real action.
+const PLAN_JSON = `"beat": 0, "setup": "same", "size": "MS", "angle": "eye", "movement": "static", "lens": 35, "duration": 5, "subjects": ["NAME"], "action": "what visibly happens, present tense, concrete and filmable", "dialogue": [{"speaker": "NAME", "line": "exact line"}], "blocking": [], "moves": [], "sound": "ambience and effects", "notes": "the directing intent"`;
+function planRules(p, scene) {
+  return `SETUP of each shot (this is what makes real action possible, not only new camera angles):
+- "same": the same moment seen from another camera angle (coverage). People stay where the scene blocking has them.
+- "continue": the action moves on: people start where they were at the end of the previous shot.
+- "new": a different moment: give everyone who is in the shot their START position in "blocking".
+Whenever people move, enter, leave, sit down, stand up, fight, run or change place, use "continue" or "new" and describe it with "moves".
+WORLD: metres seen from above; x to the right, y up, z toward the audience. ${roomText(p, scene)} Heights: ${p.bible.characters.map((c) => `${c.name} ${(heightsOf(p)[c.id] || 1.75).toFixed(2)} m`).join(', ')}.
+FACING: degrees (0 = toward +z, 90 = toward +x, -90 = toward -x, 180 = toward -z) or the NAME of the person they look at.
+POSES: ${POSES.map((x) => x.id).join(', ')}
+"blocking": [{"name": "NAME", "x": 0, "z": 0, "facing": 0, "pose": "stand"}] start positions ("new": everyone in the shot; "continue": only who enters or changes; "same": leave it empty, except in the first shot of the scene, where it places everyone).
+"moves": [{"name": "NAME", "x": 1.5, "z": -2, "facing": "OTHER NAME", "pose": "sit", "gait": "walk"}] who moves or changes pose DURING the shot, where they end up and the pose they end in ("gait": walk or run).
+Allowed: size ${SHOT_SIZES.map((x) => x.id).join(' ')} · angle ${ANGLES.map((x) => x.id).join(' ')} · movement ${MOVEMENTS.map((x) => x.id).join(' ')} · lens 14-200 mm. Subjects: the character the shot is about first (for "ots": the one we look at, then the shoulder we look over).`;
+}
+const poseName = (c) => (typeof c.pose === 'object' ? c.pose?.ground || 'custom' : c.pose || 'stand');
+function blockingNow(p, scene) {
+  const L = p.layouts[scene.id] || { characters: {} };
+  return Object.entries(L.characters || {}).map(([id, c]) => {
+    const ch = p.bible.characters.find((x) => x.id === id);
+    return ch ? `${ch.name} at x=${(+c.x).toFixed(1)} z=${(+c.z).toFixed(1)} facing=${Math.round(((c.rot || 0) * 180) / Math.PI)} pose=${poseName(c)}` : null;
+  }).filter(Boolean).join('; ') || 'nobody placed yet';
+}
+const setupName = (s) => (isOwn(s) ? (s.blocking?.from === 'prev' ? 'continue' : 'new') : 'same');
+const shotsText = (shots) => shots.map((s) => `${s.number} [${setupName(s)}] ${s.size} ${s.angle} ${s.movement} ${s.lens}mm ${s.duration}s: ${s.action || ''}${(s.dialogue || []).length ? ` (lines: ${s.dialogue.map((l) => `${l.speaker}: ${l.line}`).join(' / ')})` : ''}`).join('\n') || 'none yet';
+const beatsText = (beats, cov) => beats.map((b) => `[${b.i}] ${b.kind === 'dialogue' ? `${b.speaker}${b.paren ? ` ${b.paren}` : ''}: "${b.text}"` : b.text}${cov ? `  -> ${(cov.byBeat.get(b.i) || []).map((s) => s.number).join(', ') || 'NOT COVERED YET'}` : ''}`).join('\n');
+function castText(p, scene) {
+  const ids = sceneCharacterIds(p, scene);
+  return p.bible.characters.filter((c) => ids.includes(c.id) || c.role === 'lead').map((c) => `- ${c.name} (${c.role || 'role unknown'}): ${c.description || 'no description'}`).join('\n') || '- none known';
+}
+
+// Plans from the AI into the scene: each shot after the one before it, so "continue" picks up where that one ends
+function addPlans(d, sc, list) {
+  const real = new Set(sceneBeats(sc).map((x) => x.i));
+  let prev = null;
+  for (const raw of list) {
+    // a beat number the scene does not have is dropped: the shot just follows the one before it
+    const b = raw.beat == null || raw.beat === '' ? NaN : Number(raw.beat);
+    const ok = real.has(b);
+    if (ok) prev = shotBeforeBeat(beatCoverage(d, sc), b);
+    const { beat: _beat, ...rest } = raw;
+    const plan = planFromAI(d, sc, ok ? raw : rest, prev);
+    if (ok) plan.beat = b;
+    prev = addPlannedShot(d, sc, plan, prev?.id || null);
+  }
+}
+
 export async function aiShots(sceneId) {
   await ensureLocationSets([sceneId]);
   const p = getProject();
   const scene = p.scenes.find((s) => s.id === sceneId);
   const lim = platformLimits();
   const cov = COVERAGE.find((c) => c.id === p.direction.coverage) || COVERAGE[1];
-  const ids = sceneCharacterIds(p, scene);
-  const chars = p.bible.characters.filter((c) => ids.includes(c.id) || c.role === 'lead');
-  const prompt = `You are a film director and cinematographer planning coverage for one scene of an AI-generated film. Each shot will be generated as a separate ${lim.min}-${lim.max} second clip by ${lim.name}.
+  const beats = sceneBeats(scene);
+  const prompt = `You are a film director and cinematographer planning the shots of one scene of an AI-generated film. Each shot will be generated as a separate ${lim.min}-${lim.max} second clip by ${lim.name}.
 
 DIRECTION
 ${directionSummary(p.direction)}
-
+${focusText(p, scene)}
 CHARACTERS
-${chars.map((c) => `- ${c.name} (${c.role || 'role unknown'}): ${c.description || 'no description'}`).join('\n') || '- none known'}
+${castText(p, scene)}
 
-Plan up to ${cov.max} shots that cover the scene in story order. Every line of dialogue must appear in exactly one shot. Use cinematic grammar: establish, then move closer as tension rises, motivate camera moves, use reaction shots and inserts when meaningful.
+Plan up to ${cov.max} shots that cover the scene in story order. Every line of dialogue must appear in exactly one shot. Use cinematic grammar: establish, then move closer as tension rises, motivate camera moves, use reaction shots and inserts when meaningful. Let the action play: people move, enter, sit, cross the room; do not film everything as one frozen moment.
 
-Allowed values:
-- size: ${SHOT_SIZES.map((s) => `${s.id} (${s.label})`).join(', ')}
-- angle: ${ANGLES.map((a) => a.id).join(', ')}
-- movement: ${MOVEMENTS.map((m) => m.id).join(', ')}
-- lens: focal length in mm (14-200)
-- duration: whole seconds between ${lim.min} and ${lim.max}
-- subjects: character names from the list above; put the character the shot focuses on first (for "ots" the first is the one we look at, the second is the shoulder we look over)
+${planRules(p, scene)}
+SCENE BLOCKING NOW: ${blockingNow(p, scene)}
+
+THE SCENE, cut into beats (the number in brackets is the beat each shot covers):
+${beatsText(beats)}
 
 Return ONLY JSON:
-{"shots": [{"size": "WS", "angle": "eye", "movement": "push-in", "lens": 35, "duration": 6, "subjects": ["NAME"], "action": "what is visibly happening in this shot, present tense, concrete and filmable", "dialogue": [{"speaker": "NAME", "line": "exact line"}], "sound": "ambience and sound effects", "notes": "the directing intent of this shot"}]}
+{"shots": [{${PLAN_JSON}}]}
 
 SCENE ${scene.number}: ${scene.heading}
 ${scene.text}`;
-  const r = await runAI(prompt, { title: `Shot list: scene ${scene.number}`, json: true });
+  const r = await runAI(prompt, { title: `Shot list: scene ${scene.number}`, json: true, images: blockingImages(p, sceneId, null).slice(0, 2) });
   const list = Array.isArray(r) ? r : r.shots || [];
   if (!list.length) throw new Error('The AI returned no shots.');
   update((d) => {
     const sc = d.scenes.find((s) => s.id === sceneId);
     ensureLayout(d, sc);
-    setSceneShots(d, sceneId, list.map((raw, i) => normalizeShot(raw, d, sc, i)));
+    setSceneShots(d, sceneId, []);
+    addPlans(d, sc, list);
     recomputeRefSlots(d);
   });
+}
+
+// Shot-by-shot directing: three different ways to shoot one beat (the director picks one and changes what they like)
+export async function aiBeatIdeas(sceneId, beatI, prevShotId = null) {
+  await ensureLocationSets([sceneId]);
+  const p = getProject();
+  const scene = p.scenes.find((s) => s.id === sceneId);
+  const beats = sceneBeats(scene);
+  const beat = beats.find((b) => b.i === beatI);
+  if (!beat) throw new Error('That moment is not in the scene any more.');
+  const prev = prevShotId ? p.shots.find((s) => s.id === prevShotId) : null;
+  const lim = platformLimits();
+  const prompt = `You are a film director helping another director cover ONE moment (beat) of a scene of an AI-generated film. Each shot becomes a ${lim.min}-${lim.max} second clip made by ${lim.name}.
+
+DIRECTION
+${directionSummary(p.direction)}
+${focusText(p, scene)}
+CHARACTERS
+${castText(p, scene)}
+
+SCENE ${scene.number}: ${scene.heading}
+${beatsText(beats, beatCoverage(p, scene))}
+
+SHOTS ALREADY IN THIS SCENE:
+${shotsText(p.shots.filter((s) => s.sceneId === sceneId))}
+
+THE BEAT TO COVER NOW: [${beat.i}] ${beat.kind === 'dialogue' ? `${beat.speaker}${beat.paren ? ` ${beat.paren}` : ''}: "${beat.text}"` : beat.text}
+THE NEW SHOT COMES RIGHT AFTER: ${prev ? `shot ${prev.number} (${prev.size} ${prev.angle} ${prev.movement}: ${prev.action || ''})` : 'nothing: it opens the scene'}
+SCENE BLOCKING NOW: ${blockingNow(p, scene)}
+
+${planRules(p, scene)}
+
+Give 3 clearly different ways to shoot this beat as ONE shot each (for example a fluid take with movement, classic coverage, a bold choice). Keep continuity with the shot before it.${beat.kind === 'dialogue' ? ' Each must carry the line of dialogue exactly.' : ''}
+Return ONLY JSON: {"ideas": [{"title": "3-6 word name", ${PLAN_JSON}}]}`;
+  const r = await runAI(prompt, { title: `Ideas: scene ${scene.number}, beat ${beats.indexOf(beat) + 1}`, json: true, images: blockingImages(p, sceneId, null).slice(0, 2) });
+  const list = Array.isArray(r) ? r : r.ideas || [];
+  if (!list.length) throw new Error('The AI returned no ideas.');
+  return list.slice(0, 4).map((raw) => ({ title: raw.title || '', notes: raw.notes || '', plan: { ...planFromAI(p, scene, raw, prev), beat: beatI } }));
+}
+
+// Shot-by-shot directing: the AI covers the beats that have no shot yet (from a beat on), keeping your shots as they are
+export async function aiDirectRemaining(sceneId, { fromBeat = -1 } = {}) {
+  await ensureLocationSets([sceneId]);
+  const p = getProject();
+  const scene = p.scenes.find((s) => s.id === sceneId);
+  const cov = beatCoverage(p, scene);
+  const todo = cov.beats.filter((b) => b.i >= fromBeat && !(cov.byBeat.get(b.i) || []).length);
+  if (!todo.length) return 0;
+  const lim = platformLimits();
+  const prompt = `You are a film director finishing the shot plan of one scene of an AI-generated film. The director has shot some beats already; plan shots for the beats marked NOT COVERED YET (one or more shots each), matching the style and continuity of the existing shots. Each shot becomes a ${lim.min}-${lim.max} second clip made by ${lim.name}.
+
+DIRECTION
+${directionSummary(p.direction)}
+${focusText(p, scene)}
+CHARACTERS
+${castText(p, scene)}
+
+SCENE ${scene.number}: ${scene.heading}, cut into beats (-> the shots that cover each one):
+${beatsText(cov.beats, cov)}
+
+EXISTING SHOTS, in order:
+${shotsText(p.shots.filter((s) => s.sceneId === sceneId))}
+
+SCENE BLOCKING NOW: ${blockingNow(p, scene)}
+
+${planRules(p, scene)}
+
+Plan shots ONLY for these beats: ${todo.map((b) => b.i).join(', ')}. Every line of dialogue in them must appear in exactly one shot. Give each shot the "beat" it covers, in story order.
+Return ONLY JSON: {"shots": [{${PLAN_JSON}}]}`;
+  const r = await runAI(prompt, { title: `Direct the rest of scene ${scene.number}`, json: true, images: blockingImages(p, sceneId, null).slice(0, 2) });
+  const list = (Array.isArray(r) ? r : r.shots || []).filter((x) => todo.some((b) => b.i === Number(x.beat)));
+  if (!list.length) throw new Error('The AI returned no shots for the open beats.');
+  list.sort((a, b) => Number(a.beat) - Number(b.beat));
+  update((d) => {
+    const sc = d.scenes.find((s) => s.id === sceneId);
+    ensureLayout(d, sc);
+    addPlans(d, sc, list);
+    recomputeRefSlots(d);
+  });
+  return list.length;
 }
 
 // 4) AI-written final prompts for a batch of items (rule-based drafts are the input)
@@ -252,6 +388,7 @@ export async function runSequential(tasks, onError) {
 // 6) AI blocking: place characters (with poses) and props for a scene
 export async function aiBlocking(sceneId, library = [], shotId = null) {
   await ensureLocationSets([sceneId]);
+  const sfOk = await sketchfabReady();
   const p = getProject();
   const images = blockingImages(p, sceneId, shotId);
   const scene = p.scenes.find((s) => s.id === sceneId);
@@ -272,7 +409,7 @@ Prop types available: table, chair, sofa, bed, door, window, wall, box, car, tre
 
 ${focusText(p, scene)}${images.length ? `Reference images are attached (location photos and/or a reference frame). Match the layout of the place in them: where walls, doors, furniture and windows are, and where people stand in the reference frame.
 
-` : ''}Block the scene at its key moment: place every character with a pose that fits the action, and add the props and set dressing the action needs (furniture people sit at, doors they enter through, cars they lean on). Keep people at least 0.6 m apart unless touching.
+` : ''}${sfOk ? 'If the action needs a specific object that is not in the set (a rowing boat, a wood stove, a motorbike), you may add it as {"type": "sketchfab", "query": "rowing boat", "x": 0, "z": 0, "facing": 0, "size": longest side in metres}: the app fetches a free 3D model for it. At most 3.\n\n' : ''}Block the scene at its key moment: place every character with a pose that fits the action, and add the props and set dressing the action needs (furniture people sit at, doors they enter through, cars they lean on). Keep people at least 0.6 m apart unless touching.
 
 Return ONLY JSON:
 {"characters": [{"name": "NAME", "x": 0, "z": 0, "facing": 0, "pose": "stand"}], "props": [{"type": "table", "x": 0, "z": 0, "facing": 0, "model": null}], "notes": "one sentence about the staging"}
@@ -280,6 +417,12 @@ Return ONLY JSON:
 SCENE ${scene.number}: ${scene.heading}
 ${scene.text}`;
   const r = await runAI(prompt, { title: `Blocking: scene ${scene.number}`, json: true, images });
+  // fetch requested Sketchfab models before placing them
+  const fetched = [];
+  if (sfOk) for (const pr of (r.props || []).filter((x) => x.type === 'sketchfab' && x.query).slice(0, 3)) {
+    try { const res = await searchModels(String(pr.query), { count: 4, maxFaces: 150000 }); if (res[0]) { const meta = await downloadModel(res[0], 'set'); fetched.push({ ...pr, modelId: meta.id, label: res[0].name }); } }
+    catch (e) { useStore.getState().toast(`Sketchfab "${pr.query}": ${e.message}`, 'error'); }
+  }
   update((d) => {
     const sc = d.scenes.find((s) => s.id === sceneId);
     ensureLayout(d, sc);
@@ -306,6 +449,7 @@ ${scene.text}`;
         const rot = +((Number(pr.facing) || 0) * Math.PI / 180).toFixed(4);
         const base = { id: Math.random().toString(36).slice(2, 9), x: +Number(pr.x || 0).toFixed(2), z: +Number(pr.z || 0).toFixed(2), rot, scale: 1, ai: true };
         if (pr.type === 'model') { const m = sets.find((x) => x.name === pr.model); if (m) L.props.push({ ...base, type: 'model', modelId: m.id, size: 1.5 }); }
+        else if (pr.type === 'sketchfab') { const f = fetched.find((x) => x.query === pr.query && x.x === pr.x); if (f) L.props.push({ ...base, type: 'model', modelId: f.modelId, size: Math.max(0.2, Number(pr.size) || 1.5), label: f.label }); }
         else if (types.includes(pr.type)) L.props.push({ ...base, type: pr.type });
       }
     }
@@ -324,7 +468,7 @@ function focusText(p, scene) {
 function roomText(p, scene) {
   const set = locationSet(p, scene.id);
   const fixed = (set?.props || []).map((x) => `${x.label ? `${x.label} (${x.type})` : x.type} at x=${x.x} z=${x.z}`).join('; ');
-  const room = scene.intExt.startsWith('EXT') ? 'This is an exterior; keep the action within about 10 m of the origin.'
+  const room = scene.intExt.startsWith('EXT') ? `This is an exterior; keep the action within about 15 m of the origin.${set?.terrain ? ` Terrain: ${describeTerrain(set.terrain)}. Keep people on dry, walkable ground (never in water or over a cliff edge unless the scene says so).` : ''}`
     : `This is an interior room ${set?.room?.w || 14} m wide x ${set?.room?.d || 14} m deep centred on the origin (walls at x = ±${(set?.room?.w || 14) / 2} and z = -${(set?.room?.d || 14) / 2}); keep the action inside it.`;
   return `${room}${fixed ? ` The location's built set (fixed, do not add these again): ${fixed}.` : ''}`;
 }
@@ -345,7 +489,7 @@ export async function aiDirectShot(shotId, text, library = []) {
   const p = getProject();
   const shot = p.shots.find((s) => s.id === shotId);
   const scene = p.scenes.find((s) => s.id === shot.sceneId);
-  const layout = p.layouts[scene.id] || { characters: {}, props: [] };
+  const layout = shotLayout(p, shot);
   const L0 = layoutAt(layout, shot, 0);
   const chars = Object.entries(L0.characters || {}).map(([id, c]) => ({ ...c, ch: p.bible.characters.find((x) => x.id === id) })).filter((c) => c.ch);
   const others = p.bible.characters.filter((c) => !chars.some((x) => x.ch.id === c.id));
@@ -362,6 +506,7 @@ Scene ${scene.number}: ${scene.heading}
 ${scene.text.slice(0, 2500)}
 
 CURRENT SHOT ${shot.number}: ${shot.size} ${shot.angle} ${shot.movement} ${shot.lens}mm, ${shot.duration}s. Action: ${shot.action || '-'}
+SETUP: ${isOwn(shot) ? 'this shot has its OWN blocking' : 'this shot SHARES the scene blocking with other shots'}. If the description is a new action (people somewhere else or doing something else), answer "setup": "own" (or "continue" to start from where the previous shot ended) so the other shots keep their blocking; answer "shared" only for a new camera angle on the same moment.
 CHARACTERS PLACED: ${chars.map((c) => `${c.ch.name} at x=${c.x.toFixed(1)} z=${c.z.toFixed(1)} facing=${Math.round((c.rot * 180) / Math.PI)} pose=${typeof c.pose === 'object' ? c.pose.ground : c.pose || 'stand'}`).join('; ') || 'none'}
 OTHER CHARACTERS (can be added): ${others.map((c) => c.name).join(', ') || 'none'}
 PROPS: ${(layout.props || []).map((x) => `${x.type}${x.modelId ? '(' + (library.find((m) => m.id === x.modelId)?.name || 'model') + ')' : ''} at x=${x.x} z=${x.z}`).join('; ') || 'none'}
@@ -374,6 +519,7 @@ Time "t" is normalised: 0 = start of the shot, 1 = end. Give each moving charact
 
 Return ONLY JSON:
 {
+  "setup": "shared" | "own" | "continue",
   "shot": {"size": "MS", "angle": "eye", "movement": "push-in", "lens": 35, "duration": 6, "subjects": ["NAME"], "action": "what happens, present tense"},
   "characters": [{"name": "NAME", "keys": [{"t": 0, "x": 0, "z": 0, "facing": 0, "pose": "walk"}, {"t": 1, "x": 1, "z": 0, "facing": "OTHER", "pose": "sit"}]}],
   "camera_keys": [{"t": 0, "pos": [0, 1.6, 4], "target": [0, 1.4, 0], "lens": 35}],
@@ -391,7 +537,9 @@ Return ONLY JSON:
   update((d) => {
     const s = d.shots.find((x) => x.id === shotId);
     const sc = d.scenes.find((x) => x.id === s.sceneId);
-    const Lay = d.layouts[sc.id] || (d.layouts[sc.id] = { characters: {}, props: [] });
+    if (r.setup === 'own' || r.setup === 'continue') makeOwn(d, s, r.setup === 'continue' ? 'prev' : 'scene');
+    const SceneL = d.layouts[sc.id] || (d.layouts[sc.id] = { characters: {}, props: [] });
+    const Lay = blockingOf(d, s);
     const sh = r.shot || {};
     for (const k of ['size', 'angle', 'movement', 'action']) if (sh[k]) s[k] = sh[k];
     if (Number(sh.lens)) s.lens = Number(sh.lens);
@@ -417,24 +565,23 @@ Return ONLY JSON:
       if (types.includes(pr.type)) Lay.props.push({ id: Math.random().toString(36).slice(2, 9), type: pr.type, x: +Number(pr.x || 0).toFixed(2), z: +Number(pr.z || 0).toFixed(2), rot: +((Number(pr.facing) || 0) * Math.PI / 180).toFixed(4), scale: 1 });
     }
     // camera
-    const L0 = layoutAt(Lay, s, 0);
+    const L0 = layoutAt(shotLayout(d, s), s, 0);
     const ck = (r.camera_keys || []).filter((k) => Array.isArray(k.pos) && Array.isArray(k.target)).map((k) => ({ t: Math.max(0, Math.min(1, Number(k.t) || 0)), pos: k.pos.map(Number), target: k.target.map(Number), lens: Number(k.lens) || s.lens, roll: 0 })).sort((a, b) => a.t - b.t);
     if (ck.length >= 2) {
       const { t: _a, ...first } = ck[0]; const { t: _b, ...last } = ck[ck.length - 1];
       s.camera = { start: first, end: last, mid: ck.slice(1, -1), handheld: s.movement === 'handheld' ? 1 : 0, easing: 'smooth' };
       s.movement = describeMove(s.camera);
     } else {
-      const f = framingLayout(Lay, s);
-      s.camera = computeCamera(f.shot, f.layout, aspectValue(d.direction.aspect), heightsOf(d));
+      frameShot(d, s);
     }
     // lighting
     if (r.lighting) {
-      Lay.lighting = Lay.lighting || { env: { preset: 'look' }, lookLights: 1, lights: [] };
-      if (ENV_PRESETS.some((e) => e.id === r.lighting.environment)) Lay.lighting.env = { ...(Lay.lighting.env || {}), preset: r.lighting.environment };
+      SceneL.lighting = SceneL.lighting || { env: { preset: 'look' }, lookLights: 1, lights: [] };
+      if (ENV_PRESETS.some((e) => e.id === r.lighting.environment)) SceneL.lighting.env = { ...(SceneL.lighting.env || {}), preset: r.lighting.environment };
       if (LIGHT_SETUPS.some((x) => x.id === r.lighting.setup)) {
         const focus = L0.characters[s.subjects[0]] || Object.values(L0.characters)[0] || { x: 0, z: 0 };
         const setup = buildSetup(r.lighting.setup, [focus.x, 1.4, focus.z], s.camera.start.pos);
-        Lay.lighting.lights = setup.lights; Lay.lighting.lookLights = setup.lookLights;
+        SceneL.lighting.lights = setup.lights; SceneL.lighting.lookLights = setup.lookLights;
       }
     }
   });
@@ -462,15 +609,21 @@ SCENES HERE: ${scenes.map((s) => `${s.number}. ${s.heading}: ${s.text.slice(0, 3
 
 Item types you can use: ${PROP_TYPES.map((x) => x.id).join(', ')} ("wall" = a partition, "box" = any other box-like object, "pillar" = column or post). Include doors, windows, the big furniture and anything the scenes' action uses. Give each a short "label" of what it really is ("wood-burning stove", "fishing nets").
 
+${ext ? `This is an EXTERIOR: also describe the GROUND in "terrain", in the same photo-relative way:
+- "ground": one of ${Object.keys(GROUNDS).join(', ')}; "roughness": 0 (smooth, paved) to 1 (very rough)
+- features (only what you really see): {"type": "hill" or "dip", "image_x", "depth", "size": width in m, "height": m}; {"type": "slope", "rises_toward": "away" | "camera" | "left" | "right", "grade": 0.05 gentle to 0.4 steep}; {"type": "cliff_edge", "image_x", "depth", "image_x2", "depth2" (two points along the edge), "drop": m, "drops_toward": "away" | "camera" | "left" | "right"}; {"type": "water", "level_below": m below the ground where the action is}; {"type": "path" or "road", "points": [{"image_x", "depth"}, ...], "width": m}
+- depth can go past 1 for things beyond the acting area (distant hills: 1.3 to 1.6).
+` : ''}
 Return ONLY JSON:
-{"room": {"width_across": 6, "depth_into": 5, "height": 2.7}, "photo": {"from": "front", "lens": "normal", "camera_height": 1.5},
+{"room": {"width_across": 6, "depth_into": 5, "height": 2.7}, "photo": {"from": "front", "lens": "normal", "camera_height": 1.5},${ext ? `
+ "terrain": {"ground": "grass", "roughness": 0.4, "features": [{"type": "cliff_edge", "image_x": 0.1, "depth": 0.7, "image_x2": 0.9, "depth2": 0.75, "drop": 15, "drops_toward": "away"}, {"type": "water", "level_below": 14}]},` : ''}
  "items": [{"type": "counter", "label": "stone counter", "wall": "left", "image_x": 0.1, "depth": 0.5}, {"type": "table", "label": "kitchen table", "wall": "none", "image_x": 0.5, "depth": 0.45, "facing": "camera"}],
  "description": "one-sentence visual description of the place for prompts", "notes": "one sentence: what the photo shows and how you read it"}`;
   const r = await runAI(prompt, { title: `Build set: ${loc.name}`, json: true, images });
   const plan = photoToPlan(r, PROP_TYPES.map((x) => x.id));
   update((d) => {
     const L = d.bible.locations.find((x) => x.id === locationId);
-    L.set = { w: ext ? 0 : plan.w, d: ext ? 0 : plan.d, h: plan.h, area: ext ? { w: plan.w, d: plan.d } : undefined, props: plan.props, photoCam: images.length ? plan.photoCam : null, photoRef: images.length ? refs[0].id : null, builtFrom: images.length, notes: r.notes || '', seen: images.length > 0 && canSee() };
+    L.set = { w: ext ? 0 : plan.w, d: ext ? 0 : plan.d, h: plan.h, area: ext ? { w: plan.w, d: plan.d } : undefined, props: plan.props, terrain: ext ? plan.terrain || { ground: 'grass', roughness: 0.3, features: [] } : null, photoCam: images.length ? plan.photoCam : null, photoRef: images.length ? refs[0].id : null, builtFrom: images.length, notes: r.notes || '', seen: images.length > 0 && canSee() };
     if (r.description && !L.description) L.description = r.description;
   });
   return r.notes || '';
@@ -520,9 +673,11 @@ export async function assistantTurn(shotId, history, message, tNow = 0) {
   const scene = p.scenes.find((s) => s.id === shot.sceneId);
   const images = [];
   if (shot.refImage) images.push({ dataUrl: shot.refImage.dataUrl, label: 'reference frame for this shot' });
+  const sfOk = await sketchfabReady();
+  const imgOk = !!api.genImage && !!scene.locationId && (await api.hasSecret?.({ gemini: 'gemini', openai: 'openai', seedream: 'byteplus' }[mediaSettings().image.provider] || 'gemini'));
   const prompt = `You are the on-set assistant inside a 3D previsualisation tool: part director, cinematographer and gaffer. You change the scene by calling tools. Be decisive and do what the director asks; ask a short question only if the request is truly ambiguous.
 
-${TOOL_DOCS}
+${TOOL_DOCS}${sfOk ? '\n- sketchfab_prop {query, x, z, facing?, size}   fetch a free 3D model from Sketchfab and place it (size = longest side in metres)' : ''}${imgOk ? '\n- background {prompt, mode}   paint a new image behind the set with the image model (ChatGPT/OpenAI, Gemini or Seedream); mode wall | screen | 360. Use when asked for a background, a view, a sky or a backdrop.' : ''}
 
 SCENE TEXT:
 ${scene.text.slice(0, 2000)}
@@ -538,7 +693,18 @@ DIRECTOR: ${message}
 
 Reply with ONLY JSON: {"reply": "one or two sentences: what you did, or your question", "tools": [{"tool": "pose", "args": {"name": "NOOR", "pose": "sit"}}]}`;
   const r = await runAI(prompt, { title: 'Scene assistant', json: true, images });
-  const log = Array.isArray(r.tools) && r.tools.length ? applyTools(shotId, r.tools, tNow) : [];
+  const sync = []; const asyncLog = [];
+  for (const c of Array.isArray(r.tools) ? r.tools : []) {
+    const tool = c.tool || c.name; const a = c.args || c.arguments || c;
+    if (tool === 'sketchfab_prop') {
+      try { const res = await searchModels(String(a.query), { count: 4, maxFaces: 150000 }); if (!res[0]) throw new Error('nothing found'); const meta = await downloadModel(res[0], 'set'); sync.push({ tool: 'add_prop', args: { type: 'model', modelId: meta.id, size: a.size, x: a.x, z: a.z, facing: a.facing, label: res[0].name } }); asyncLog.push(`✓ fetched "${res[0].name}" by ${res[0].author} from Sketchfab (${res[0].license})`); }
+      catch (e) { asyncLog.push(`✗ sketchfab "${a.query}": ${e.message}`); }
+    } else if (tool === 'background') {
+      try { await generateBackdrop(scene.locationId, { prompt: String(a.prompt || ''), mode: ['wall', 'screen', '360'].includes(a.mode) ? a.mode : 'wall' }); asyncLog.push('✓ new background image behind the set'); }
+      catch (e) { asyncLog.push(`✗ background: ${e.message}`); }
+    } else sync.push(c);
+  }
+  const log = [...asyncLog, ...(sync.length ? applyTools(shotId, sync, tNow) : [])];
   return { reply: String(r.reply || (log.length ? 'Done.' : '')), log };
 }
 
@@ -555,4 +721,79 @@ export async function autoBlockLocation(locationId, { force = false, onScene } =
     n++;
   }
   return n;
+}
+
+// 11) Poses: enhance a pose, make one from words, and AI in-betweens between key poses
+const v3a = (v) => (v ? [+v.x.toFixed(2), +v.y.toFixed(2), +v.z.toFixed(2)] : [0, 1, 0]);
+const poseJSON = (pose) => { const d = dirsOf(pose); return Object.fromEntries(SEGMENTS.map((k) => [k, v3a(d[k])])); };
+const POSE_RULES = () => `POSE FORMAT: limb DIRECTIONS (unit vectors) in the character's own body space: x = the character's own LEFT, y = up, z = forward (the way the character faces).
+Segments: spine (hips to neck), head (neck to top of head), upperArmL/upperArmR (shoulder to elbow), lowerArmL/lowerArmR (elbow to wrist), upperLegL/upperLegR (hip to knee), lowerLegL/lowerLegR (knee to ankle). L = the character's own left side.
+Feet are put on the ground automatically, so a kneeling or sitting pose just needs the leg directions.
+Examples: standing ${JSON.stringify(poseJSON('stand'))}
+sitting on a chair ${JSON.stringify(poseJSON('sit'))}
+pointing with the right arm ${JSON.stringify(poseJSON('point'))}
+"ground" = the closest preset for framing: ${POSES.map((p) => p.id).join(', ')}.`;
+
+function validDirs(raw, fallback) {
+  const out = {}; const fb = dirsOf(fallback);
+  for (const k of SEGMENTS) {
+    const a = raw?.[k];
+    out[k] = Array.isArray(a) && a.length === 3 && a.every((n) => Number.isFinite(Number(n))) && Math.hypot(...a.map(Number)) > 0.05 ? a.map(Number) : v3a(fb[k]);
+  }
+  return out;
+}
+function poseImage(project, charId, pose) {
+  const ch = project.bible.characters.find((c) => c.id === charId);
+  const c = { ...ch, model: characterModel(ch) };
+  const layout = { characters: { [charId]: { x: 0, z: 0, rot: 0.55, pose } }, props: [] };
+  const cam = camFor({ size: 'FS', angle: 'eye', lens: 35, movement: 'static', subjects: [charId] }, layout, 3 / 4, heightsOf(project));
+  return renderFrame({ scene: { intExt: 'INT', time: 'DAY', id: 'studio' }, layout, characters: [c], look: { id: 'pose', palette: ['#999', '#777', '#888', '#aaa', '#ccc'], sky: ['#3b4150', '#5b6272'], key: '#ffffff', fill: '#cdd6e6', ambient: 0.7, fog: '#555', ground: '#5d636e', prompt: '' }, aspect: 3 / 4, key: cam.start, width: 360 });
+}
+
+export async function aiPose(shotId, charId, tNow, { mode = 'enhance', note = '' } = {}) {
+  const p = getProject(); const shot = p.shots.find((s) => s.id === shotId);
+  const ch = p.bible.characters.find((c) => c.id === charId);
+  const cur = layoutAt(shotLayout(p, shot), shot, tNow).characters[charId]?.pose || 'stand';
+  const images = canSee() ? [{ dataUrl: poseImage(p, charId, cur), label: `${ch.name}'s current pose (three-quarter view, the character faces the viewer's left)` }] : [];
+  const prompt = `You are an animator posing a 3D mannequin for a film previsualisation.
+${mode === 'enhance'
+    ? `Make ${ch.name}'s current pose more natural, expressive and specific to the moment: weight shift, a slight head tilt, asymmetry between left and right, relaxed elbows and knees, a gesture that tells the story. Keep the same overall action (if they sit, they still sit) unless the director's note asks otherwise.`
+    : `Create this pose for ${ch.name}: "${note}".`}
+MOMENT: ${shot.action || '-'}${(shot.dialogue || []).length ? ` · dialogue: ${shot.dialogue.map((l) => `${l.speaker}: ${l.line}`).join(' / ')}` : ''}
+${mode === 'enhance' && note ? `DIRECTOR'S NOTE: ${note}\n` : ''}CURRENT POSE: ${JSON.stringify(poseJSON(cur))}
+
+${POSE_RULES()}
+
+Return ONLY JSON: {"label": "3-6 word description of the pose", "ground": "stand", "dirs": {"spine": [0, 1, 0], "head": [...], "upperArmL": [...], "lowerArmL": [...], "upperArmR": [...], "lowerArmR": [...], "upperLegL": [...], "lowerLegL": [...], "upperLegR": [...], "lowerLegR": [...]}}`;
+  const r = await runAI(prompt, { title: `${mode === 'enhance' ? 'Enhance' : 'Make'} pose: ${ch.name}`, json: true, images });
+  const ground = POSES.some((x) => x.id === r.ground) ? r.ground : typeof cur === 'string' ? cur : 'stand';
+  return { custom: validDirs(r.dirs, cur), ground, label: String(r.label || note || 'custom pose').slice(0, 60) };
+}
+
+export async function aiInbetweens(shotId, charId, { note = '' } = {}) {
+  const p = getProject(); const shot = p.shots.find((s) => s.id === shotId);
+  const ch = p.bible.characters.find((c) => c.id === charId);
+  const keys = (shot.anim?.[charId] || []).slice().sort((a, b) => a.t - b.t);
+  if (keys.length < 2) throw new Error('Set at least two key poses first (turn on Animate and pose the character at two moments).');
+  const D = shot.duration;
+  const prompt = `You are a character animator. ${ch.name} has these KEY POSES in a ${D}-second shot. Add BREAKDOWN poses between each pair of consecutive keys so the motion looks natural: anticipation before big moves, the body leading and limbs following (overlap), arcs, weight shifts, settling at the end. 1 breakdown for short gaps, 2-3 for long ones. Times must be strictly between the two keys.
+ACTION: ${shot.action || '-'}${note ? `\nDIRECTOR'S NOTE: ${note}` : ''}
+KEYS: ${JSON.stringify(keys.map((k) => ({ at: +(k.t * D).toFixed(2), x: k.x, z: k.z, pose: poseJSON(k.pose || 'stand'), label: poseLabel(k.pose || 'stand') })))}
+
+${POSE_RULES()}
+
+Return ONLY JSON: {"inbetweens": [{"at": 1.2, "label": "short description", "ground": "stand", "dirs": {...all 10 segments...}}]}`;
+  const r = await runAI(prompt, { title: `In-betweens: ${ch.name}`, json: true });
+  const list = (r.inbetweens || []).map((b) => ({ t: Math.max(0.01, Math.min(0.99, Number(b.at) / D)), pose: { custom: validDirs(b.dirs, 'stand'), ground: POSES.some((x) => x.id === b.ground) ? b.ground : 'stand', label: String(b.label || 'breakdown').slice(0, 60) } }))
+    .filter((b) => keys.every((k) => Math.abs(k.t - b.t) > 0.015));
+  update((d) => {
+    const s = d.shots.find((x) => x.id === shotId);
+    const base = shotLayout(d, s).characters[charId];
+    for (const b of list) {
+      const st = layoutAt(shotLayout(d, s), s, b.t).characters[charId] || base;
+      s.anim[charId].push({ t: +b.t.toFixed(3), x: +(+st.x).toFixed(3), z: +(+st.z).toFixed(3), rot: +(+(st.rot || 0)).toFixed(4), pose: b.pose });
+    }
+    s.anim[charId].sort((a, b) => a.t - b.t);
+  });
+  return list.length;
 }

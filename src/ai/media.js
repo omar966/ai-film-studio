@@ -214,3 +214,18 @@ Return ONLY JSON: {"verdict": "good" | "needs work", "problems": ["short issue"]
   if (r.prompt) update((d) => { d.aiPrompts = { ...(d.aiPrompts || {}), [`${pf.id}|${item.key}`]: { text: String(r.prompt), base: item.text } }; const s = d.shots.find((x) => x.id === shotId); const t = s.takes.find((x) => x.id === takeId); t.review = { verdict: r.verdict, problems: r.problems || [], tips: r.tips || '', at: new Date().toISOString() }; });
   return r;
 }
+
+// ---- location backdrops: an image behind the set (made from the location photos and/or a description)
+export async function generateBackdrop(locationId, { prompt = '', mode = 'wall', usePhotos = true } = {}) {
+  const p = getProject(); const loc = p.bible.locations.find((l) => l.id === locationId);
+  const refs = usePhotos ? (loc.refs || []).slice(0, 4).map((r) => r.dataUrl) : [];
+  const ext = (loc.intExt || 'INT').startsWith('EXT');
+  const what = mode === '360'
+    ? 'An equirectangular 360-degree panorama (2:1, seamless left-right edges, horizon exactly in the middle) of'
+    : ext ? 'A wide background plate (the distant view behind the action: horizon, sky, far landscape or city, no foreground people) of' : 'A straight-on view of the far wall and everything seen behind the action in';
+  const full = `${what} this film location: ${loc.name}. ${loc.description || ''} ${prompt}
+Style: ${lookById(p.direction.look).prompt}. No people, no text, no borders.${refs.length ? ' Match the place in the reference photos.' : ''}`;
+  const out = await genImages(full, refs, mode === '360' ? '21:9' : '16:9', 1, `Backdrop: ${titleCase(loc.name)}`);
+  const k = await keepImage(out[0].dataUrl, `${loc.name} backdrop`);
+  update((d) => { const l = d.bible.locations.find((x) => x.id === locationId); l.backdrop = { dataUrl: k.dataUrl, libId: k.libId, mode, source: 'ai', prompt }; });
+}

@@ -7,6 +7,8 @@ import { World, applyKey, textSprite, LABEL_LAYER } from './world.js';
 import { sampleCamera, vfov } from '../film/camera.js';
 import { layoutAt, hasAnim } from '../film/anim.js';
 import { placeLight } from './lighting.js';
+import { dirsOf, twoBone, toCustom } from './rig.js';
+import { setPose } from './world.js';
 
 const COLORS = { start: '#4ade80', end: '#f87171', other: '#8b93a7', mid: '#fbbf24', cur: '#f5b544' };
 
@@ -77,6 +79,9 @@ export class Stage {
     this.midGroup = new THREE.Group();
     this.gizmos.add(this.midGroup);
     this.autoKey = false;
+    this.poseGroup = new THREE.Group();
+    this.gizmos.add(this.poseGroup);
+    this.poseEdit = null;
     for (const k of ['start', 'end']) {
       this.camGizmo[k].userData = { kind: 'cam', which: k };
       this.tgtGizmo[k].userData = { kind: 'tgt', which: k };
@@ -128,7 +133,8 @@ export class Stage {
     this.world.setLayout(this.displayLayout(), characters);
     this.world.setLighting(this.renderer, this.data.layout.lighting, () => this.world.onAsset());
     this._lastT = this.t;
-    this.canvas.style.filter = look.mono ? 'grayscale(1) contrast(1.15)' : '';
+    if (this.poseEdit && !this.dragging) this._placeHandles();
+    this.canvas.style.filter = look.grade && look.grade !== 'none' ? look.grade : look.mono ? 'grayscale(1) contrast(1.15)' : '';
     this._buildOthers(otherShots);
     this._updateGizmos();
     if (this.selection) this._reattach();
@@ -142,6 +148,57 @@ export class Stage {
     if (String(which).startsWith('k:')) return this.data.cam.mid?.[Number(which.slice(2))];
     if (which === 'cur') return this._curKey || (this._curKey = sampleCamera({ ...this.data.cam, handheld: 0 }, this.t));
     return null;
+  }
+
+  // ---- pose by hand: handles on hands, feet, head and chest; two-bone IK for arms and legs
+  startPoseEdit(id) {
+    this.stopPoseEdit();
+    const g = this.world.chars.get(id);
+    if (!g?.userData.rig) return false;
+    const cur = this.displayLayout().characters[id]?.pose || 'stand';
+    const ground = typeof cur === 'string' ? (cur.startsWith('clip:') ? 'stand' : cur) : (cur.ground && typeof cur.ground === 'string' ? cur.ground : 'stand');
+    const dirs = {};
+    for (const [k, v] of Object.entries(dirsOf(typeof cur === 'string' && cur.startsWith('clip:') ? 'stand' : cur))) if (v) dirs[k] = v.clone();
+    this.poseEdit = { id, dirs, ground };
+    const h = g.userData.body?.userData.height || 1.75;
+    const mk = (which, color) => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.055 * Math.max(0.6, h / 1.75), 16, 12), new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.95 })); m.renderOrder = 998; m.userData = { kind: 'phandle', which }; this.poseGroup.add(m); return m; };
+    this.poseHandles = { handL: mk('handL', '#22d3ee'), handR: mk('handR', '#f472b6'), footL: mk('footL', '#22d3ee'), footR: mk('footR', '#f472b6'), head: mk('head', '#facc15'), chest: mk('chest', '#a3e635') };
+    this._placeHandles();
+    return true;
+  }
+  stopPoseEdit() {
+    if (this.selection?.kind === 'phandle') this.select(null);
+    this.poseGroup.clear(); this.poseHandles = null; this.poseEdit = null;
+  }
+  _joint(which) {
+    const rig = this.world.chars.get(this.poseEdit?.id)?.userData.rig; if (!rig) return null;
+    const o = { handL: rig.handL, handR: rig.handR, footL: rig.footL, footR: rig.footR, head: rig.headTop || rig.head, chest: rig.neck }[which];
+    return o ? o.getWorldPosition(new THREE.Vector3()) : null;
+  }
+  _placeHandles(except) {
+    if (!this.poseHandles) return;
+    this.world.chars.get(this.poseEdit.id)?.updateMatrixWorld(true);
+    for (const [k, m] of Object.entries(this.poseHandles)) { if (k === except) continue; const p = this._joint(k); if (p) m.position.copy(p); }
+  }
+  _poseDrag(which) {
+    const pe = this.poseEdit; if (!pe) return;
+    const g = this.world.chars.get(pe.id); const rig = g?.userData.rig; if (!rig) return;
+    g.updateMatrixWorld(true);
+    const L = (o) => g.worldToLocal(o.getWorldPosition(new THREE.Vector3()));
+    const T = g.worldToLocal(this.poseHandles[which].position.clone());
+    const side = which.endsWith('L') ? 'L' : 'R';
+    if (which.startsWith('hand') || which.startsWith('foot')) {
+      const arm = which.startsWith('hand');
+      const S = L(rig[(arm ? 'upperArm' : 'upperLeg') + side]), E0 = L(rig[(arm ? 'lowerArm' : 'lowerLeg') + side]), W0 = L(rig[(arm ? 'hand' : 'foot') + side]);
+      const a = E0.distanceTo(S), b = W0.distanceTo(E0);
+      const pole = arm ? new THREE.Vector3(side === 'L' ? 0.35 : -0.35, -0.45, -1) : new THREE.Vector3(side === 'L' ? 0.1 : -0.1, 0, 1);
+      const E = twoBone(S, T, a, b, pole);
+      pe.dirs[(arm ? 'upperArm' : 'upperLeg') + side] = E.clone().sub(S).normalize();
+      pe.dirs[(arm ? 'lowerArm' : 'lowerLeg') + side] = T.clone().sub(E).normalize();
+    } else if (which === 'head') pe.dirs.head = T.clone().sub(L(rig.neck)).normalize();
+    else if (which === 'chest') pe.dirs.spine = T.clone().sub(L(rig.spine)).normalize();
+    setPose(g, { dirs: pe.dirs, ground: pe.ground });
+    this._placeHandles(which);
   }
 
   frameDirector() {
@@ -272,6 +329,7 @@ export class Stage {
     if (!sel) return null;
     if (sel.kind === 'cam') return this.camGizmo[sel.which];
     if (sel.kind === 'light') return this.world.lights.get(sel.id);
+    if (sel.kind === 'phandle') return this.poseHandles?.[sel.which];
     if (sel.kind === 'tgt') return this.tgtGizmo[sel.which];
     if (sel.kind === 'character') return this.world.chars.get(sel.id);
     if (sel.kind === 'prop') return this.world.props.get(sel.id);
@@ -300,7 +358,7 @@ export class Stage {
     const ray = new THREE.Raycaster();
     ray.layers.enableAll();
     ray.setFromCamera(new THREE.Vector2((x / this.w) * 2 - 1, -(y / this.h) * 2 + 1), this.dirCam);
-    const targets = [...this.world.chars.values(), ...this.world.props.values(), this.camGizmo.start, this.camGizmo.end, this.camGizmo.cur, this.midGroup, this.tgtGizmo.start, this.tgtGizmo.end, this.others, this.world.lightGroup];
+    const targets = [...this.world.chars.values(), ...this.world.props.values(), this.camGizmo.start, this.camGizmo.end, this.camGizmo.cur, this.midGroup, this.tgtGizmo.start, this.tgtGizmo.end, this.others, this.world.lightGroup, this.poseGroup];
     const hits = ray.intersectObjects(targets, true).filter((h) => h.object.visible && h.object.type !== 'Sprite');
     for (const h of hits) {
       let o = h.object;
@@ -308,6 +366,7 @@ export class Stage {
       if (!o || !o.visible) continue;
       const u = o.userData;
       if (u.kind === 'othershot') { this.cb.onPickShot?.(u.id); return; }
+      if (u.kind === 'phandle') { this.select({ kind: 'phandle', which: u.which }); return; }
       if (u.kind === 'cam' || u.kind === 'tgt') { this.select({ kind: u.kind, which: u.which }); if (u.which !== 'cur') this.cb.onEditKey?.(u.which); return; }
       this.select({ kind: u.kind, id: u.id });
       return;
@@ -318,6 +377,7 @@ export class Stage {
     const s = this.selection; if (!s || !this.data) return;
     const obj = this._objFor(s);
     const r3 = (v) => v.toArray().map((n) => +n.toFixed(3));
+    if (s.kind === 'phandle') { this._poseDrag(s.which); return; }
     if (s.kind === 'light') {
       const L = (this.data.layout.lighting?.lights || []).find((l) => l.id === s.id);
       if (L) { Object.assign(L, { x: +obj.position.x.toFixed(3), y: +obj.position.y.toFixed(3), z: +obj.position.z.toFixed(3) }); placeLight(obj, L); }
@@ -343,6 +403,7 @@ export class Stage {
   }
   _commitSelection() {
     const s = this.selection; if (!s) return;
+    if (s.kind === 'phandle') { const pe = this.poseEdit; if (pe) this.cb.onPoseChange?.(pe.id, toCustom(pe.dirs, pe.ground, 'custom pose')); return; }
     if (s.kind === 'cam' || s.kind === 'tgt') this._commitCamera(s.which);
     else if (s.kind === 'light') this.cb.onLightsChange?.(structuredClone(this.data.layout.lighting.lights));
     else if (s.kind === 'character' && (this.autoKey || this.data.shot.anim?.[s.id]?.length)) {
