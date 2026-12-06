@@ -5,6 +5,7 @@ import { Btn, Modal, Icon } from './ui.jsx';
 import { useFrame } from '../three/thumbs.js';
 import { lookById, PROP_TYPES } from '../film/vocab.js';
 import { aiBuildSet, aiBlocking, autoBlockLocation } from '../ai/tasks.js';
+import { aiRefineSet } from '../ai/setRefine.js';
 import { Segmented } from './ui.jsx';
 import { ensureLayout, sceneCharacterIds } from '../film/breakdown.js';
 import { autoBlocking } from '../film/camera.js';
@@ -24,7 +25,7 @@ import { uid } from '../script/parse.js';
 
 const FOOT = { table: [1.6, 0.9], chair: [0.5, 0.5], sofa: [2.1, 0.9], bed: [1.6, 2.1], door: [1.1, 0.12], window: [1.5, 0.1], wall: [4, 0.15], box: [0.8, 0.8], car: [4.2, 1.8], tree: [1.6, 1.6], lamp: [0.4, 0.4], pillar: [0.6, 0.6], counter: [2.4, 0.65], shelf: [1.2, 0.35], desk: [1.4, 0.7], bench: [1.8, 0.4], stairs: [1.2, 2.2], fence: [3.1, 0.1], railing: [3.1, 0.08], rock: [1.6, 1.2], tv: [1.2, 0.08], model: [1.5, 1.5] };
 
-export function SetPreview({ location, width = 520, look, layout = null, viewKey = null, aspect = 16 / 9 }) {
+export function SetPreview({ location, width = 520, look, layout = null, viewKey = null, aspect = 16 / 9, fog }) {
   const project = useStore((s) => s.project);
   const st = location.set || {};
   const ext = (location.intExt || 'INT').startsWith('EXT');
@@ -34,7 +35,7 @@ export function SetPreview({ location, width = 520, look, layout = null, viewKey
   const key = ext && !st.w
     ? { pos: [7.5, 8.5, 14], target: [0, 0.5, -2], lens: 16, roll: 0 } // wide lens, but inside the outdoor haze (starts ~18 m out)
     : { pos: [span * 0.55, span * 0.75, span * 0.95], target: [0, 0.6, -d * 0.08], lens: 24, roll: 0 };
-  const url = useFrame({ scene: { intExt: ext ? 'EXT' : 'INT', time: 'DAY', id: location.id }, layout: layout || { characters: {}, props: [] }, characters: project.bible.characters, look: look || lookById(project.direction.look), aspect, key: viewKey || key, width, set: { ...(location.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3 } : undefined, props: st.props || [], terrain: st.terrain || null, backdrop: location.backdrop || null } });
+  const url = useFrame({ scene: { intExt: ext ? 'EXT' : 'INT', time: 'DAY', id: location.id }, layout: layout || { characters: {}, props: [] }, characters: project.bible.characters, look: look || lookById(project.direction.look), aspect, key: viewKey || key, width, set: { ...(location.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3 } : undefined, props: st.props || [], terrain: st.terrain || null, backdrop: location.backdrop || null, fog: fog ?? st.fog ?? 1 } });
   return url ? <img src={url} alt="" style={{ width: '100%', display: 'block', borderRadius: 8 }} /> : <div className="spin" />;
 }
 
@@ -292,6 +293,11 @@ export function SetEditor({ location, onClose }) {
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
   };
   const selP = st.props?.find((p) => p.id === sel);
+  const refine = async () => {
+    setBusy('refine');
+    try { const n = await aiRefineSet(loc.id); toast(n || 'Set matched to the photo', 'good'); } catch (e) { toast(e.message, 'error'); }
+    setBusy(false);
+  };
   const rebuild = async () => {
     setBusy(true);
     try {
@@ -331,7 +337,7 @@ export function SetEditor({ location, onClose }) {
             {!ext && <rect x={X(-W / 2)} y={Z(-D / 2)} width={W * sc} height={D * sc} fill="#1b2130" stroke="#8b93a7" strokeWidth="3" strokeDasharray={`${W * sc + D * sc * 2} ${W * sc}`} />}
             {!ext && <text x={X(0)} y={Z(D / 2) + 18} fill="#6b7487" fontSize="11" textAnchor="middle">open side, toward the camera</text>}
             {[...(st.props || []).map((p) => ({ ...p, _w: 'set' })), ...(mode === 'block' ? (layout?.props || []).map((p) => ({ ...p, _w: 'prop' })) : [])].map((p) => {
-              const [fw, fd] = FOOT[p.type] || [1, 1];
+              const [fw, fd] = p.foot || FOOT[p.type] || [1, 1];
               const fixed = mode === 'block' && p._w === 'set';
               return (
                 <g key={p.id} opacity={fixed ? 0.55 : 1} transform={`translate(${X(p.x)} ${Z(p.z)}) rotate(${(-(p.rot || 0) * 180) / Math.PI})`} onPointerDown={(e) => !fixed && drag(e, p, p._w)} style={{ cursor: fixed ? 'default' : 'move' }}>
@@ -355,7 +361,7 @@ export function SetEditor({ location, onClose }) {
             })}
           </svg>
           {mode === 'block' && <BlockTools project={project} sceneId={sceneId} sel={sel} setSel={setSel} setL={setL} />}
-          {mode === 'set' && ext && <TerrainPanel terrain={st.terrain} set={set} />}
+          {mode === 'set' && ext && <TerrainPanel terrain={st.terrain} set={set} fog={st.fog} />}
           {mode === 'set' && <div className="row" style={{ marginTop: 8 }}>
             <select className="btn sm" value="" onChange={(e) => e.target.value && set((s) => { s.props.push({ id: uid('sp'), type: e.target.value, x: 0, z: 0, rot: 0, scale: 1 }); })} style={{ width: 130 }}>
               <option value="">+ Add piece</option>{PROP_TYPES.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
@@ -376,8 +382,9 @@ export function SetEditor({ location, onClose }) {
           {mode === 'set' && <LocationModel loc={loc} />}
           {mode === 'set' && <LocationBackdrop loc={loc} />}
           <div className="row">
-            <Btn kind="ai" icon="sparkle" disabled={busy || !aiReady()} onClick={rebuild}>{busy ? (loc.refs?.length ? 'Reading the photos...' : 'Designing...') : loc.refs?.length ? (loc.set && !loc.set.starter ? 'Rebuild from photos' : 'Build from photos') : 'Design set with AI'}</Btn>
-            <span className="small dim">{loc.set?.starter ? 'Starter set (from the name). ' : ''}{loc.refs?.length ? `${loc.refs.length} photo${loc.refs.length > 1 ? 's' : ''}` : 'No photos yet: the AI designs it from the script'}{loc.refs?.length && !canSee() ? '. Your AI engine cannot see images.' : ''}</span>
+            <Btn kind="ai" icon="sparkle" disabled={busy || !aiReady()} onClick={rebuild}>{busy === true ? (loc.refs?.length ? 'Building from the photos (1-3 min)...' : 'Designing...') : loc.refs?.length ? (loc.set && !loc.set.starter ? 'Rebuild from photos' : 'Build from photos') : 'Design set with AI'}</Btn>
+            {loc.refs?.length > 0 && loc.set && !loc.set.starter && canSee() && <Btn icon="sparkle" disabled={busy || !aiReady()} onClick={refine} title="The AI looks at the photo and a render of the set from the same camera, and fixes what differs">{busy === 'refine' ? 'Comparing...' : 'Match photo again'}</Btn>}
+            <span className="small dim">{loc.set?.starter ? 'Starter set (from the name). ' : loc.set?.refined ? `Matched to the photo ${loc.set.refined}x. ` : ''}{loc.refs?.length ? `${loc.refs.length} photo${loc.refs.length > 1 ? 's' : ''}` : 'No photos yet: the AI designs it from the script'}{loc.refs?.length && !canSee() ? '. Your AI engine cannot see images.' : ''}</span>
           </div>
           {loc.refs?.length > 0 && <div className="row" style={{ gap: 6 }}>{loc.refs.map((r) => <img key={r.id} src={r.dataUrl} alt="" style={{ height: 70, borderRadius: 6 }} />)}</div>}
           {loc.set?.notes && <p className="small muted" style={{ margin: 0 }}>AI notes: {loc.set.notes}</p>}
@@ -499,7 +506,7 @@ function TerrainHandles({ terrain, X, Z, sc, svg, W, D, pad, VW, set }) {
   );
 }
 
-function TerrainPanel({ terrain, set }) {
+function TerrainPanel({ terrain, set, fog }) {
   const t = terrain || { ground: 'grass', roughness: 0.3, features: [] };
   const setT = (fn) => set((s) => { s.terrain = s.terrain || { ground: 'grass', roughness: 0.3, features: [] }; fn(s.terrain); });
   const addF = (type) => setT((tt) => {
@@ -521,6 +528,7 @@ function TerrainPanel({ terrain, set }) {
         <span className="muted">Ground</span>
         <select className="inp" style={{ width: 140, padding: '2px 6px' }} value={t.ground} onChange={(e) => setT((tt) => { tt.ground = e.target.value; })}>{Object.entries(GROUNDS).map(([id, g]) => <option key={id} value={id}>{g.label}</option>)}</select>
         <span className="muted">Roughness</span><input type="range" min="0" max="1" step="0.05" value={t.roughness ?? 0.3} onChange={(e) => setT((tt) => { tt.roughness = Number(e.target.value); })} style={{ width: 120, accentColor: 'var(--accent)' }} />
+        <span className="muted" title="Distance haze: 0 = crystal clear, 1 = normal, 3 = thick mist">Haze</span><input type="range" min="0" max="3" step="0.1" value={fog ?? 1} onChange={(e) => set((s) => { s.fog = Number(e.target.value); })} style={{ width: 90, accentColor: 'var(--accent)' }} />
         <select className="btn sm" value="" onChange={(e) => e.target.value && addF(e.target.value)} style={{ width: 130 }}><option value="">+ Add feature</option>{TERRAIN_FEATURES.map((f) => <option key={f.id} value={f.id}>{f.label}</option>)}</select>
       </div>
       {t.features.map((f, i) => (

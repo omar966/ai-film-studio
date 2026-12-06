@@ -86,7 +86,7 @@ export function PlanEdit({ layout, moves = {}, camera, characters, set, aspect =
   const prop = (p, fixed) => {
     const s = p.scale || 1;
     if (ROUND[p.type]) return <circle key={p.id || `${p.type}${p.x}${p.z}`} cx={X(p.x)} cy={Z(p.z)} r={(ROUND[p.type] * s * sc) / 2} fill={fixed ? '#2b3140' : '#3a4152'} stroke="#4a5266" strokeWidth="0.8" />;
-    const [w, d] = FOOT[p.type] || [0.8, 0.8];
+    const [w, d] = p.foot || FOOT[p.type] || [0.8, 0.8];
     return (
       <g key={p.id || `${p.type}${p.x}${p.z}`} transform={`translate(${X(p.x)} ${Z(p.z)}) rotate(${-((p.rot || 0) * 180) / Math.PI})`}>
         <rect x={(-w * s * sc) / 2} y={(-d * s * sc) / 2} width={w * s * sc} height={d * s * sc} rx="2" fill={fixed ? '#2b3140' : '#3a4152'} stroke="#4a5266" strokeWidth="0.8" />

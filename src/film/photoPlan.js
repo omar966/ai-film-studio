@@ -13,7 +13,7 @@ const SYNONYMS = [
   [/doorway|gate|entrance/, 'door'], [/column|post|beam/, 'pillar'], [/bush|plant|palm/, 'tree'], [/boulder|stone/, 'rock'], [/staircase|steps|ladder/, 'stairs'],
   [/light|lantern|candle/, 'lamp'], [/workbench|dining|coffee table/, 'table'], [/sofa/, 'sofa'], [/railing|balustrade|banister/, 'railing'],
 ];
-function pieceType(type, label, types) {
+export function pieceType(type, label, types) {
   const t = String(type || '').toLowerCase().trim();
   if (types.includes(t)) return t;
   const words = `${t} ${String(label || '').toLowerCase()}`;

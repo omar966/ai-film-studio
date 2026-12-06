@@ -1,5 +1,6 @@
 // Builds the 3D previz world for a scene: set, light (from the art-direction look), mannequins, props.
 import * as THREE from 'three';
+import { buildCustom } from './shapes.js';
 import { vfovDeg } from '../film/camera.js';
 import { buildMannequin, findRig, applyPose, bodyType, dirsOf, characterModel } from './rig.js';
 import { getLoaded, loadModel, instantiate } from './models.js';
@@ -172,7 +173,7 @@ export class World {
     const setReady = set?.modelId ? !!getLoaded(set.modelId) : false;
     if (set?.modelId && !setReady) loadModel(set.modelId).then((r) => r && !r.error && this.onAsset?.());
     const propsReady = (set?.props || []).every((p) => p.type !== 'model' || getLoaded(p.modelId));
-    const sig = `${look.id}|${(look.palette || []).join('')}|${intExt}|${time}|${set?.modelId || ''}|${set?.size || ''}|${setReady}|${JSON.stringify(room)}|${JSON.stringify(set?.props || [])}|${propsReady}|${JSON.stringify(set?.terrain || null)}|${set?.yaw || 0}|${JSON.stringify(set?.offset || null)}|${set?.hideRoom ? 1 : 0}|${set?.backdrop ? `${set.backdrop.mode}:${set.backdrop.dataUrl?.length}:${set.backdrop.dist || 0}:${set.backdrop.scale || 1}:${this.backdropTex.has(set.backdrop.dataUrl)}` : ''}`;
+    const sig = `${look.id}|${(look.palette || []).join('')}|${intExt}|${time}|${set?.modelId || ''}|${set?.size || ''}|${setReady}|${JSON.stringify(room)}|${JSON.stringify(set?.props || [])}|${propsReady}|${JSON.stringify(set?.terrain || null)}|${set?.yaw || 0}|${JSON.stringify(set?.offset || null)}|${set?.hideRoom ? 1 : 0}|${set?.fog ?? 1}|${set?.backdrop ? `${set.backdrop.mode}:${set.backdrop.dataUrl?.length}:${set.backdrop.dist || 0}:${set.backdrop.scale || 1}:${this.backdropTex.has(set.backdrop.dataUrl)}` : ''}`;
     if (sig === this.sig) return;
     this.sig = sig;
     const tod = timeOfDay(time);
@@ -182,7 +183,9 @@ export class World {
     if (night && !['neo-noir', 'neon-80s'].includes(look.id)) { skyTop = '#05070d'; skyBot = new THREE.Color(look.fog).multiplyScalar(0.25).getStyle(); }
     if (tod === 'dusk' || tod === 'dawn') skyBot = new THREE.Color(skyBot).lerp(new THREE.Color('#ff9a5a'), 0.45).getStyle();
     this.scene.background = gradientTexture(new THREE.Color(skyTop).getStyle(), new THREE.Color(skyBot).getStyle());
-    this.scene.fog = ext ? new THREE.Fog(new THREE.Color(skyBot), 18 / (1 + (look.haze || 0) * 2), 90 / (1 + (look.haze || 0) * 2)) : look.haze ? new THREE.Fog(new THREE.Color(skyBot), 4, 30 / look.haze) : null;
+    // outdoor haze: light by default (a village 60 m across stays readable); the location's Haze slider scales it, 0 = none
+    const fogK = set?.fog ?? 1, hz = 1 + (look.haze || 0);
+    this.scene.fog = !fogK ? null : ext ? new THREE.Fog(new THREE.Color(skyBot), 60 / hz / fogK, 320 / hz / fogK) : look.haze ? new THREE.Fog(new THREE.Color(skyBot), 4 / fogK, 30 / look.haze / fogK) : null;
 
     this.hemi.color.set(look.sky[1]); this.hemi.groundColor.set(look.ground);
     this.hemi.intensity = (night ? 0.35 : 1) * (0.6 + look.ambient * 1.4);
@@ -242,7 +245,7 @@ export class World {
     }
     // the location's own set dressing (built from its photos or in the set editor)
     for (const p of set?.props || []) {
-      let o = p.type === 'model' ? instantiate(p.modelId, { size: p.size || 1.5 }) : makeProp(p.type, look.palette);
+      let o = p.type === 'model' ? instantiate(p.modelId, { size: p.size || 1.5 }) : p.type === 'custom' ? buildCustom(p.parts) : makeProp(p.type, look.palette);
       if (p.type === 'model' && !o) { loadModel(p.modelId).then((r) => r && !r.error && this.onAsset?.()); continue; }
       o.position.set(p.x, this.groundAt(p.x, p.z), p.z); o.rotation.y = p.rot || 0; if (p.type !== 'model') o.scale.setScalar(p.scale || 1);
       this.setGroup.add(o);
@@ -309,10 +312,10 @@ export class World {
     for (const [id, obj] of this.props) if (!pw.has(id)) { this.dynGroup.remove(obj); this.props.delete(id); }
     for (const p of props) {
       let obj = this.props.get(p.id);
-      const psig = `${p.type}|${p.modelId || ''}|${p.size || ''}|${p.type === 'model' ? !!getLoaded(p.modelId) : ''}`;
+      const psig = `${p.type}|${p.modelId || ''}|${p.size || ''}|${p.type === 'model' ? !!getLoaded(p.modelId) : ''}|${p.parts ? JSON.stringify(p.parts) : ''}`;
       if (!obj || obj.userData.psig !== psig) {
         if (obj) this.dynGroup.remove(obj);
-        obj = p.type === 'model' ? (instantiate(p.modelId, { size: p.size || 1.5 }) || placeholderProp()) : makeProp(p.type, this.palette);
+        obj = p.type === 'model' ? (instantiate(p.modelId, { size: p.size || 1.5 }) || placeholderProp()) : p.type === 'custom' ? buildCustom(p.parts) : makeProp(p.type, this.palette);
         if (p.type === 'model' && !getLoaded(p.modelId)) loadModel(p.modelId).then((r) => r && !r.error && this.onAsset?.());
         obj.userData = { ...obj.userData, kind: 'prop', id: p.id, type: p.type, psig };
         this.props.set(p.id, obj); this.dynGroup.add(obj);

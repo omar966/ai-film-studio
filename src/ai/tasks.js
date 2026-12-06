@@ -12,6 +12,7 @@ import { renderFrame } from '../three/thumbs.js';
 import { characterModel } from '../three/world.js';
 import { computeCamera as camFor } from '../film/camera.js';
 import { photoToPlan } from '../film/photoPlan.js';
+import { aiRefineSet } from './setRefine.js';
 import { sketchfabReady, searchModels, downloadModel, sketchfabFailure } from './sketchfab.js';
 import { generateBackdrop, mediaSettings } from './media.js';
 import { canSee } from './run.js';
@@ -467,7 +468,7 @@ function focusText(p, scene) {
 
 function roomText(p, scene) {
   const set = locationSet(p, scene.id);
-  const fixed = (set?.props || []).map((x) => `${x.label ? `${x.label} (${x.type})` : x.type} at x=${x.x} z=${x.z}`).join('; ');
+  const fixed = (set?.props || []).map((x) => `${x.type === 'custom' ? `${x.label || 'structure'} (${x.foot ? `${x.foot[0]} x ${x.foot[1]} m` : 'built'}${x.foot?.[2] ? `, ${x.foot[2]} m tall` : ''})` : x.label ? `${x.label} (${x.type})` : x.type} at x=${x.x} z=${x.z}`).join('; ');
   const room = scene.intExt.startsWith('EXT') ? `This is an exterior; keep the action within about 15 m of the origin.${set?.terrain ? ` Terrain: ${describeTerrain(set.terrain)}. Keep people on dry, walkable ground (never in water or over a cliff edge unless the scene says so).` : ''}`
     : `This is an interior room ${set?.room?.w || 14} m wide x ${set?.room?.d || 14} m deep centred on the origin (walls at x = ±${(set?.room?.w || 14) / 2} and z = -${(set?.room?.d || 14) / 2}); keep the action inside it.`;
   return `${room}${fixed ? ` The location's built set (fixed, do not add these again): ${fixed}.` : ''}`;
@@ -631,8 +632,17 @@ Return ONLY JSON:
     L.set = { w: ext ? 0 : plan.w, d: ext ? 0 : plan.d, h: plan.h, area: ext ? { w: plan.w, d: plan.d } : undefined, props: plan.props, terrain: ext ? plan.terrain || { ground: 'grass', roughness: 0.3, features: [] } : null, photoCam: images.length ? plan.photoCam : null, photoRef: images.length ? refs[0].id : null, builtFrom: images.length, notes: r.notes || '', seen: images.length > 0 && canSee() };
     if (r.description && !L.description) L.description = r.description;
   });
-  return r.notes || '';
+  // then look-and-fix: compare a render of the set with the photo and correct it
+  let notes = r.notes || '';
+  if (images.length && canSee()) {
+    for (let i = 1; i <= REFINE_ROUNDS; i++) {
+      useStore.getState().toast(`${loc.name}: matching the set to the photo, round ${i} of ${REFINE_ROUNDS}...`);
+      try { notes = (await aiRefineSet(locationId, { round: i, of: REFINE_ROUNDS })) || notes; } catch (e) { useStore.getState().toast(`${loc.name}: round ${i} could not finish (${e.message}). Keeping the set so far.`, 'error'); break; }
+    }
+  }
+  return notes;
 }
+const REFINE_ROUNDS = 1; // more with "Match photo again" (each round is 1-3 minutes)
 
 // Build real sets for the locations of these scenes (runs before shot planning, blocking and directing)
 export async function ensureLocationSets(sceneIds) {

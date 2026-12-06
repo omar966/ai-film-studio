@@ -32,7 +32,7 @@ export function sketchfabFailure(e) {
 // Swap the simple blocks of a location's set (or a scene's props) for real models
 export async function upgradePieces(locationId, { only, onStep } = {}) {
   const loc = getProject().bible.locations.find((l) => l.id === locationId);
-  const pieces = (loc.set?.props || []).filter((p) => p.type !== 'model' && !['wall', 'door', 'window'].includes(p.type) && (!only || only.includes(p.id))).slice(0, 10);
+  const pieces = (loc.set?.props || []).filter((p) => p.type !== 'model' && p.type !== 'custom' && !['wall', 'door', 'window'].includes(p.type) && (!only || only.includes(p.id))).slice(0, 10);
   let n = 0; const cache = {};
   for (const p of pieces) {
     const q = (p.label || PROP_TYPES.find((t) => t.id === p.type)?.label || p.type).replace(/\b(the|a|an)\b/gi, '').trim();
