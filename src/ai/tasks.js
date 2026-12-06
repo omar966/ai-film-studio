@@ -591,6 +591,14 @@ Return ONLY JSON:
 
 // 8) Build a location's 3D set from its reference photos (room size, walls, doors, windows, furniture)
 export async function aiBuildSet(locationId) {
+  setBuildPhase(locationId, 'Reading the photo...');
+  try { return await buildSet(locationId); } finally { setBuildPhase(locationId, null); }
+}
+// what the AI is doing to a location's set right now (cards and the set editor show it over the preview)
+export function setBuildPhase(locationId, text) {
+  useStore.setState((s) => { const b = { ...(s.setBuilds || {}) }; if (text) b[locationId] = text; else delete b[locationId]; return { setBuilds: b }; });
+}
+async function buildSet(locationId) {
   const p = getProject();
   const loc = p.bible.locations.find((l) => l.id === locationId);
   const refs = [...(loc.refs || [])].sort((x, y) => (x.slot === 'establishing' ? -1 : y.slot === 'establishing' ? 1 : 0));
@@ -635,14 +643,16 @@ Return ONLY JSON:
   // then look-and-fix: compare a render of the set with the photo and correct it
   let notes = r.notes || '';
   if (images.length && canSee()) {
-    for (let i = 1; i <= REFINE_ROUNDS; i++) {
-      useStore.getState().toast(`${loc.name}: matching the set to the photo, round ${i} of ${REFINE_ROUNDS}...`);
-      try { notes = (await aiRefineSet(locationId, { round: i, of: REFINE_ROUNDS })) || notes; } catch (e) { useStore.getState().toast(`${loc.name}: round ${i} could not finish (${e.message}). Keeping the set so far.`, 'error'); break; }
+    const rounds = ext ? REFINE_ROUNDS_EXT : REFINE_ROUNDS;
+    for (let i = 1; i <= rounds; i++) {
+      setBuildPhase(locationId, `Draft built. Matching it to the photo${rounds > 1 ? ` (round ${i} of ${rounds})` : ''}, 1-3 min per round...`);
+      try { notes = (await aiRefineSet(locationId, { round: i, of: rounds })) || notes; } catch (e) { useStore.getState().toast(`${loc.name}: round ${i} could not finish (${e.message}). Keeping the set so far.`, 'error'); break; }
     }
   }
   return notes;
 }
-const REFINE_ROUNDS = 1; // more with "Match photo again" (each round is 1-3 minutes)
+// outdoor places need more correcting than rooms; more with "Match photo again" (each round is 1-3 minutes)
+const REFINE_ROUNDS = 1, REFINE_ROUNDS_EXT = 2;
 
 // Build real sets for the locations of these scenes (runs before shot planning, blocking and directing)
 export async function ensureLocationSets(sceneIds) {

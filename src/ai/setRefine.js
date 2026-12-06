@@ -124,7 +124,12 @@ function cameraHint(cam) {
 }
 
 // One look-and-fix round. Returns the AI's note about what it changed.
-export async function aiRefineSet(locationId, { round = 1, of = 1 } = {}) {
+export async function aiRefineSet(locationId, opts = {}) {
+  const own = !useStore.getState().setBuilds?.[locationId];
+  if (own) useStore.setState((s) => ({ setBuilds: { ...(s.setBuilds || {}), [locationId]: 'Matching the set to the photo, 1-3 min...' } }));
+  try { return await refine(locationId, opts); } finally { if (own) useStore.setState((s) => { const b = { ...(s.setBuilds || {}) }; delete b[locationId]; return { setBuilds: b }; }); }
+}
+async function refine(locationId, { round = 1, of = 1 } = {}) {
   const p = getProject();
   const loc = p.bible.locations.find((l) => l.id === locationId);
   const photo = (loc?.refs || []).find((r) => r.id === loc.set?.photoRef) || loc?.refs?.[0];

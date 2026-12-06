@@ -160,10 +160,10 @@ function LocationSet({ l }) {
       <textarea className="inp" rows={2} value={l.focus || ''} placeholder="What matters here for blocking (e.g. 'the door on the right is the entrance; the stove is where she hides the key')" onChange={(e) => update((d) => { d.bible.locations.find((x) => x.id === l.id).focus = e.target.value; }, { history: false })} />
       <div className="row small"><span className="muted grow">3D set{l.refs?.length ? ' (built from the photos)' : ''}</span>
         {l.set?.starter ? <span className="tag" title="A quick set made from the location's name. Build it from your photos (or let the AI design it) for the real thing.">starter set</span> : l.set ? <span className="tag good">{l.set.props?.length || 0} pieces{l.set.w ? ` · ${l.set.w}x${l.set.d} m` : ''}</span> : <span className="tag">not built</span>}</div>
-      {l.set && <div style={{ cursor: 'pointer' }} onClick={() => setOpen(true)}><SetPreview location={l} width={360} /></div>}
+      {l.set && <div style={{ cursor: 'pointer' }} onClick={() => setOpen(true)}><SetPreview location={l} width={360} photoView /></div>}
       <div className="row">
         <Btn sm icon="map" onClick={() => setOpen(true)}>{l.set ? 'Edit set' : 'Set editor'}</Btn>
-        <Btn sm kind="ai" icon="sparkle" disabled={busy || !aiReady()} onClick={build}>{busy ? (l.refs?.length ? 'Reading the photos...' : 'Designing...') : l.refs?.length ? (l.set && !l.set.starter ? 'Rebuild from photos' : 'Build from photos') : 'Design set with AI'}</Btn>
+        <Btn sm kind="ai" icon="sparkle" disabled={busy || !aiReady()} onClick={build}>{busy ? (l.refs?.length ? 'Building...' : 'Designing...') : l.refs?.length ? (l.set && !l.set.starter ? 'Rebuild from photos' : 'Build from photos') : 'Design set with AI'}</Btn>
       </div>
       {open && <SetEditor location={l} onClose={() => setOpen(false)} />}
     </div>

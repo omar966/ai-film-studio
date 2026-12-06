@@ -25,9 +25,15 @@ import { uid } from '../script/parse.js';
 
 const FOOT = { table: [1.6, 0.9], chair: [0.5, 0.5], sofa: [2.1, 0.9], bed: [1.6, 2.1], door: [1.1, 0.12], window: [1.5, 0.1], wall: [4, 0.15], box: [0.8, 0.8], car: [4.2, 1.8], tree: [1.6, 1.6], lamp: [0.4, 0.4], pillar: [0.6, 0.6], counter: [2.4, 0.65], shelf: [1.2, 0.35], desk: [1.4, 0.7], bench: [1.8, 0.4], stairs: [1.2, 2.2], fence: [3.1, 0.1], railing: [3.1, 0.08], rock: [1.6, 1.2], tv: [1.2, 0.08], model: [1.5, 1.5] };
 
-export function SetPreview({ location, width = 520, look, layout = null, viewKey = null, aspect = 16 / 9, fog }) {
+export function SetPreview({ location, width = 520, look, layout = null, viewKey = null, aspect: aspectIn = 16 / 9, fog, photoView = false }) {
   const project = useStore((s) => s.project);
+  const phase = useStore((s) => s.setBuilds?.[location.id]);
   const st = location.set || {};
+  // photoView: show the set from the photo's own camera, with the photo in the corner, so the likeness is easy to judge
+  const photo = photoView && st.photoCam && !st.starter ? (location.refs || []).find((r) => r.id === st.photoRef) || location.refs?.[0] : null;
+  const [photoAspect, setPhotoAspect] = useState(null);
+  useEffect(() => { if (!photo) return; const im = new Image(); im.onload = () => setPhotoAspect(im.width / im.height); im.src = photo.dataUrl; }, [photo?.id]);
+  const aspect = photo && photoAspect ? photoAspect : aspectIn;
   const ext = (location.intExt || 'INT').startsWith('EXT');
   // Exteriors have no walls (w/d = 0): frame the acting area instead, from higher up, so the card shows the whole place
   const w = st.w || st.area?.w || 14, d = st.d || st.area?.d || 14;
@@ -35,8 +41,14 @@ export function SetPreview({ location, width = 520, look, layout = null, viewKey
   const key = ext && !st.w
     ? { pos: [7.5, 8.5, 14], target: [0, 0.5, -2], lens: 16, roll: 0 } // wide lens, but inside the outdoor haze (starts ~18 m out)
     : { pos: [span * 0.55, span * 0.75, span * 0.95], target: [0, 0.6, -d * 0.08], lens: 24, roll: 0 };
-  const url = useFrame({ scene: { intExt: ext ? 'EXT' : 'INT', time: 'DAY', id: location.id }, layout: layout || { characters: {}, props: [] }, characters: project.bible.characters, look: look || lookById(project.direction.look), aspect, key: viewKey || key, width, set: { ...(location.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3 } : undefined, props: st.props || [], terrain: st.terrain || null, backdrop: location.backdrop || null, fog: fog ?? st.fog ?? 1 } });
-  return url ? <img src={url} alt="" style={{ width: '100%', display: 'block', borderRadius: 8 }} /> : <div className="spin" />;
+  const url = useFrame({ scene: { intExt: ext ? 'EXT' : 'INT', time: 'DAY', id: location.id }, layout: layout || { characters: {}, props: [] }, characters: project.bible.characters, look: look || lookById(project.direction.look), aspect, key: viewKey || (photo ? st.photoCam : key), width, set: { ...(location.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3 } : undefined, props: st.props || [], terrain: st.terrain || null, backdrop: location.backdrop || null, fog: fog ?? st.fog ?? 1 } });
+  return (
+    <div style={{ position: 'relative' }}>
+      {url ? <img src={url} alt="" style={{ width: '100%', display: 'block', borderRadius: 8, filter: phase ? 'blur(3px) brightness(0.45)' : 'none' }} /> : <div className="spin" />}
+      {photo && !phase && <img src={photo.dataUrl} alt="" title="The photo, for comparison" style={{ position: 'absolute', right: 6, bottom: 6, width: '30%', borderRadius: 5, border: '2px solid #0008', boxShadow: '0 2px 8px #0008' }} />}
+      {phase && <div className="col" style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center', gap: 8, textAlign: 'center', padding: 12 }}><div className="spin" /><span className="small" style={{ color: '#fff' }}>{phase}</span></div>}
+    </div>
+  );
 }
 
 // The 3D set rendered from the photo's own viewpoint, with the photo laid over it.
