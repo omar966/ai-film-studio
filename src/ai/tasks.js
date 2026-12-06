@@ -12,7 +12,7 @@ import { renderFrame } from '../three/thumbs.js';
 import { characterModel } from '../three/world.js';
 import { computeCamera as camFor } from '../film/camera.js';
 import { photoToPlan } from '../film/photoPlan.js';
-import { sketchfabReady, searchModels, downloadModel } from './sketchfab.js';
+import { sketchfabReady, searchModels, downloadModel, sketchfabFailure } from './sketchfab.js';
 import { generateBackdrop, mediaSettings } from './media.js';
 import { canSee } from './run.js';
 import { api } from '../api.js';
@@ -421,7 +421,7 @@ ${scene.text}`;
   const fetched = [];
   if (sfOk) for (const pr of (r.props || []).filter((x) => x.type === 'sketchfab' && x.query).slice(0, 3)) {
     try { const res = await searchModels(String(pr.query), { count: 4, maxFaces: 150000 }); if (res[0]) { const meta = await downloadModel(res[0], 'set'); fetched.push({ ...pr, modelId: meta.id, label: res[0].name }); } }
-    catch (e) { useStore.getState().toast(`Sketchfab "${pr.query}": ${e.message}`, 'error'); }
+    catch (e) { const f = sketchfabFailure(e); useStore.getState().toast(f.fatal ? `Sketchfab is not reachable (${f.text}). Using simple blocks.` : `Sketchfab "${pr.query}": ${f.text}`, 'error'); if (f.fatal) break; }
   }
   update((d) => {
     const sc = d.scenes.find((s) => s.id === sceneId);

@@ -23,6 +23,12 @@ export async function downloadModel(result, kind = 'set') {
 const SIZE = { table: 1.6, chair: 0.9, sofa: 2.1, bed: 2.1, door: 2.1, window: 1.5, wall: 4, box: 0.8, car: 4.3, tree: 6, lamp: 1.6, pillar: 3.5, counter: 2.4, shelf: 2, desk: 1.4, bench: 1.8, stairs: 2.2, fence: 3, railing: 3, rock: 1.6, tv: 1.2 };
 export const pieceSize = (p) => p.size || SIZE[p.type] || 1.5;
 
+// A connection or login problem fails the same way for every model, so callers stop at the first one
+export function sketchfabFailure(e) {
+  const text = String(e?.message || e).replace(/^Error invoking remote method '[^']+': (\w*Error: )?/, '');
+  return { text, fatal: /fetch failed|network|ENOTFOUND|ECONN|ETIMEDOUT|\b40[13]\b|token|unauthori[sz]ed|forbidden/i.test(text) };
+}
+
 // Swap the simple blocks of a location's set (or a scene's props) for real models
 export async function upgradePieces(locationId, { only, onStep } = {}) {
   const loc = getProject().bible.locations.find((l) => l.id === locationId);
@@ -41,7 +47,12 @@ export async function upgradePieces(locationId, { only, onStep } = {}) {
         Object.assign(q2, { type: 'model', modelId: meta.id, size: pieceSize(p), label: p.label || best.name, was: p.type }); delete L.set.starter;
       });
       n++;
-    } catch (e) { useStore.getState().toast(`Sketchfab "${q}": ${e.message}`, 'error'); }
+    } catch (e) {
+      // a connection or login problem fails the same way for every piece: say it once and stop
+      const f = sketchfabFailure(e);
+      useStore.getState().toast(f.fatal ? `Sketchfab is not reachable (${f.text}). The set keeps its simple blocks.` : `Sketchfab "${q}": ${f.text}`, 'error');
+      if (f.fatal) break;
+    }
   }
   return n;
 }

@@ -28,9 +28,12 @@ export function SetPreview({ location, width = 520, look, layout = null, viewKey
   const project = useStore((s) => s.project);
   const st = location.set || {};
   const ext = (location.intExt || 'INT').startsWith('EXT');
-  const w = st.w || 14, d = st.d || 14;
-  const span = Math.max(w, d, 6);
-  const key = { pos: [span * 0.55, span * 0.75, span * 0.95], target: [0, 0.6, -d * 0.08], lens: 24, roll: 0 };
+  // Exteriors have no walls (w/d = 0): frame the acting area instead, from higher up, so the card shows the whole place
+  const w = st.w || st.area?.w || 14, d = st.d || st.area?.d || 14;
+  const span = Math.min(Math.max(w, d, 6), 40);
+  const key = ext && !st.w
+    ? { pos: [7.5, 8.5, 14], target: [0, 0.5, -2], lens: 16, roll: 0 } // wide lens, but inside the outdoor haze (starts ~18 m out)
+    : { pos: [span * 0.55, span * 0.75, span * 0.95], target: [0, 0.6, -d * 0.08], lens: 24, roll: 0 };
   const url = useFrame({ scene: { intExt: ext ? 'EXT' : 'INT', time: 'DAY', id: location.id }, layout: layout || { characters: {}, props: [] }, characters: project.bible.characters, look: look || lookById(project.direction.look), aspect, key: viewKey || key, width, set: { ...(location.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3 } : undefined, props: st.props || [], terrain: st.terrain || null, backdrop: location.backdrop || null } });
   return url ? <img src={url} alt="" style={{ width: '100%', display: 'block', borderRadius: 8 }} /> : <div className="spin" />;
 }
