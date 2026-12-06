@@ -5,6 +5,22 @@ const HFOV = { wide: 84, normal: 62, tele: 36 };
 const HALF_DEPTH = { counter: 0.33, shelf: 0.18, sofa: 0.45, bed: 1.05, desk: 0.35, tv: 0.05, door: 0.06, window: 0.05, wall: 0.08, table: 0.45, bench: 0.2, fence: 0.05, railing: 0.04, stairs: 1.1, car: 0.9, box: 0.4, pillar: 0.3, lamp: 0.2, chair: 0.25, tree: 0.8, rock: 0.6 };
 const ROT = { front: 0, back: Math.PI, left: -Math.PI / 2, right: Math.PI / 2 };
 
+// The AI sometimes names things we have no piece for ("stove", "fridge", "armchair"): map them to the closest piece
+const SYNONYMS = [
+  [/stove|oven|fridge|refrigerator|sink|cabinet|cupboard|dresser|sideboard|island|worktop|kitchenette|bar\b/, 'counter'],
+  [/couch|settee|loveseat/, 'sofa'], [/armchair|stool|seat\b|recliner/, 'chair'], [/bookcase|bookshelf|shelves|rack|wardrobe|closet/, 'shelf'],
+  [/nightstand|crate|chest|trunk|barrel|bathtub|tub\b|toilet|washing|appliance|cabinet/, 'box'], [/monitor|television|screen|computer|whiteboard|blackboard|painting|mirror/, 'tv'],
+  [/doorway|gate|entrance/, 'door'], [/column|post|beam/, 'pillar'], [/bush|plant|palm/, 'tree'], [/boulder|stone/, 'rock'], [/staircase|steps|ladder/, 'stairs'],
+  [/light|lantern|candle/, 'lamp'], [/workbench|dining|coffee table/, 'table'], [/sofa/, 'sofa'], [/railing|balustrade|banister/, 'railing'],
+];
+function pieceType(type, label, types) {
+  const t = String(type || '').toLowerCase().trim();
+  if (types.includes(t)) return t;
+  const words = `${t} ${String(label || '').toLowerCase()}`;
+  for (const [re, to] of SYNONYMS) if (re.test(words) && types.includes(to)) return to;
+  return null;
+}
+
 export function photoToPlan(r, types) {
   const view = ['front', 'back', 'left', 'right'].includes(r.photo?.from) ? r.photo.from : 'front';
   // room size as seen in the photo: width across the image, depth into it
@@ -15,8 +31,9 @@ export function photoToPlan(r, types) {
   const camH = clamp(Number(r.photo?.camera_height) || 1.6, 0.3, 30);
   const camZ = Dp / 2 + 0.3;
   const items = [];
-  for (const it of r.items || []) {
-    if (!types.includes(it.type)) continue;
+  for (let it of r.items || []) {
+    it = { ...it, type: pieceType(it.type, it.label, types) };
+    if (!it.type) continue;
     const ix = clamp(num(it.image_x, 0.5), 0, 1), dep = clamp(num(it.depth, 0.5), 0, 1);
     const dz = 0.6 + dep * (Dp - 0.3);
     let x = (ix - 0.5) * 2 * dz * Math.tan(hfov / 2);

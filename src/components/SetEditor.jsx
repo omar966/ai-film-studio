@@ -49,7 +49,7 @@ function PhotoCompare({ location, layout }) {
   const st = location.set || {};
   const ext = (location.intExt || 'INT').startsWith('EXT');
   const cam = st.photoCam || { pos: [0, 1.6, (st.d || 8) / 2 + 0.3], target: [0, 1.3, -(st.d || 8) / 2], lens: 24, roll: 0 };
-  const setSet = (fn, opts) => update((d) => { const l = d.bible.locations.find((x) => x.id === location.id); l.set = l.set || { w: ext ? 0 : 8, d: ext ? 0 : 6, h: 3, props: [] }; l.set.photoCam = l.set.photoCam || cam; l.set.photoRef = l.set.photoRef || photo.id; fn(l.set); }, opts);
+  const setSet = (fn, opts) => update((d) => { const l = d.bible.locations.find((x) => x.id === location.id); l.set = l.set || { w: ext ? 0 : 8, d: ext ? 0 : 6, h: 3, props: [] }; delete l.set.starter; l.set.photoCam = l.set.photoCam || cam; l.set.photoRef = l.set.photoRef || photo.id; fn(l.set); }, opts);
   // camera matching
   const nudge = (kind, v) => setSet((s) => {
     const c = s.photoCam; const P = new THREE.Vector3(...c.pos), T = new THREE.Vector3(...c.target); const dir = T.clone().sub(P);
@@ -142,7 +142,7 @@ function SketchfabPanel({ loc, selId }) {
       update((d) => {
         const l = d.bible.locations.find((x) => x.id === loc.id);
         if (how === 'location') { l.setModel = { modelId: meta.id, size: 12, yaw: 0, offset: { x: 0, y: 0, z: 0 }, hideRoom: true }; return; }
-        l.set = l.set || { w: 8, d: 6, h: 3, props: [] };
+        l.set = l.set || { w: 8, d: 6, h: 3, props: [] }; delete l.set.starter;
         const p = l.set.props.find((x) => x.id === selId);
         if (how === 'replace' && p) Object.assign(p, { type: 'model', modelId: meta.id, size: pieceSize(p), label: p.label || r.name, was: p.type });
         else l.set.props.push({ id: Math.random().toString(36).slice(2, 9), type: 'model', modelId: meta.id, size: 1.5, label: r.name, x: 0, z: 0, rot: 0, scale: 1 });
@@ -273,7 +273,7 @@ export function SetEditor({ location, onClose }) {
   const W = ext ? extSpan : st.w || 10, D = ext ? extSpan : st.d || 8;
   const pad = 1.2, VW = 560, sc = VW / (W + pad * 2), VH = (D + pad * 2) * sc;
   const X = (x) => (x + W / 2 + pad) * sc, Z = (z) => (z + D / 2 + pad) * sc;
-  const set = (fn, opts) => update((d) => { const l = d.bible.locations.find((x) => x.id === loc.id); l.set = l.set || { w: ext ? 0 : 10, d: ext ? 0 : 8, h: 3, props: [] }; fn(l.set); }, opts);
+  const set = (fn, opts) => update((d) => { const l = d.bible.locations.find((x) => x.id === loc.id); l.set = l.set || { w: ext ? 0 : 10, d: ext ? 0 : 8, h: 3, props: [] }; delete l.set.starter; fn(l.set); }, opts);
   const drag = (e, p, what = 'set') => {
     e.preventDefault(); setSel(what === 'char' ? 'c:' + p.id : p.id);
     useStore.setState((st2) => ({ past: [...st2.past.slice(-80), st2.project], future: [] })); // the whole drag is one undo step
@@ -373,8 +373,8 @@ export function SetEditor({ location, onClose }) {
           {mode === 'set' && <LocationModel loc={loc} />}
           {mode === 'set' && <LocationBackdrop loc={loc} />}
           <div className="row">
-            <Btn kind="ai" icon="sparkle" disabled={busy || !aiReady()} onClick={rebuild}>{busy ? 'Reading the photos...' : loc.set ? 'Rebuild from photos' : 'Build from photos'}</Btn>
-            <span className="small dim">{loc.refs?.length ? `${loc.refs.length} photo${loc.refs.length > 1 ? 's' : ''}` : 'No photos yet: the AI designs it from the script'}{loc.refs?.length && !canSee() ? '. Your AI engine cannot see images.' : ''}</span>
+            <Btn kind="ai" icon="sparkle" disabled={busy || !aiReady()} onClick={rebuild}>{busy ? (loc.refs?.length ? 'Reading the photos...' : 'Designing...') : loc.refs?.length ? (loc.set && !loc.set.starter ? 'Rebuild from photos' : 'Build from photos') : 'Design set with AI'}</Btn>
+            <span className="small dim">{loc.set?.starter ? 'Starter set (from the name). ' : ''}{loc.refs?.length ? `${loc.refs.length} photo${loc.refs.length > 1 ? 's' : ''}` : 'No photos yet: the AI designs it from the script'}{loc.refs?.length && !canSee() ? '. Your AI engine cannot see images.' : ''}</span>
           </div>
           {loc.refs?.length > 0 && <div className="row" style={{ gap: 6 }}>{loc.refs.map((r) => <img key={r.id} src={r.dataUrl} alt="" style={{ height: 70, borderRadius: 6 }} />)}</div>}
           {loc.set?.notes && <p className="small muted" style={{ margin: 0 }}>AI notes: {loc.set.notes}</p>}

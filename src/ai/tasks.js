@@ -621,6 +621,11 @@ Return ONLY JSON:
  "description": "one-sentence visual description of the place for prompts", "notes": "one sentence: what the photo shows and how you read it"}`;
   const r = await runAI(prompt, { title: `Build set: ${loc.name}`, json: true, images });
   const plan = photoToPlan(r, PROP_TYPES.map((x) => x.id));
+  // never swap a furnished set for an empty one: say what the AI answered instead
+  if (!plan.props.length && !plan.terrain) {
+    const said = String(r.notes || r.description || r.raw || '').slice(0, 220);
+    throw new Error(`The AI's answer had no furniture or walls the app could place${said ? ` (it said: "${said}")` : ''}. The current set is kept; try again${images.length && !canSee() ? ' with an engine that can see images' : ''}.`);
+  }
   update((d) => {
     const L = d.bible.locations.find((x) => x.id === locationId);
     L.set = { w: ext ? 0 : plan.w, d: ext ? 0 : plan.d, h: plan.h, area: ext ? { w: plan.w, d: plan.d } : undefined, props: plan.props, terrain: ext ? plan.terrain || { ground: 'grass', roughness: 0.3, features: [] } : null, photoCam: images.length ? plan.photoCam : null, photoRef: images.length ? refs[0].id : null, builtFrom: images.length, notes: r.notes || '', seen: images.length > 0 && canSee() };
@@ -629,13 +634,16 @@ Return ONLY JSON:
   return r.notes || '';
 }
 
-// Build sets for every location that has photos but no set yet (runs before shot planning and blocking)
+// Build real sets for the locations of these scenes (runs before shot planning, blocking and directing)
 export async function ensureLocationSets(sceneIds) {
   const p = getProject();
   const locIds = [...new Set(p.scenes.filter((s) => !sceneIds || sceneIds.includes(s.id)).map((s) => s.locationId).filter(Boolean))];
   for (const id of locIds) {
     const l = getProject().bible.locations.find((x) => x.id === id);
-    if (l?.refs?.length && !l.set) await aiBuildSet(id);
+    // a location with photos is read from them; one without is designed from the script. A starter set
+    // (made from the location's name) is replaced; a set the user built or edited is kept.
+    if (!l || (l.set && !l.set.starter)) continue;
+    try { await aiBuildSet(id); } catch (e) { useStore.getState().toast(`Could not build the set for ${l.name}: ${e.message}. Using the starter set.`, 'error'); }
   }
 }
 

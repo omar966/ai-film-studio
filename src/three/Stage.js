@@ -100,6 +100,11 @@ export class Stage {
     this.data = null;
 
     this._down = null;
+    // pose handles are grabbed directly: press on a coloured circle and drag it (runs before the orbit and gizmo controls)
+    this._onHandleDown = (e) => this._handleDown(e);
+    this._onHandleHover = (e) => this._handleHover(e);
+    container.addEventListener('pointerdown', this._onHandleDown, true);
+    container.addEventListener('pointermove', this._onHandleHover);
     this.canvas.addEventListener('pointerdown', (e) => { this._down = { x: e.clientX, y: e.clientY }; });
     this.canvas.addEventListener('pointerup', (e) => this._click(e));
     this.ro = new ResizeObserver(() => this._resize());
@@ -112,6 +117,8 @@ export class Stage {
 
   dispose() {
     cancelAnimationFrame(this.raf);
+    this.container.removeEventListener('pointerdown', this._onHandleDown, true);
+    this.container.removeEventListener('pointermove', this._onHandleHover);
     this.ro.disconnect();
     this.tc.detach(); this.tc.dispose(); this.orbit.dispose(); this.lensOrbit.dispose();
     this.renderer.dispose();
@@ -164,10 +171,79 @@ export class Stage {
     const mk = (which, color) => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.055 * Math.max(0.6, h / 1.75), 16, 12), new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.95 })); m.renderOrder = 998; m.userData = { kind: 'phandle', which }; this.poseGroup.add(m); return m; };
     this.poseHandles = { handL: mk('handL', '#22d3ee'), handR: mk('handR', '#f472b6'), footL: mk('footL', '#22d3ee'), footR: mk('footR', '#f472b6'), head: mk('head', '#facc15'), chest: mk('chest', '#a3e635') };
     this._placeHandles();
+    // zoom the view in on the character so the handles are big enough to grab
+    if (!this._viewBeforePose) this._viewBeforePose = { pos: this.dirCam.position.clone(), target: this.orbit.target.clone() };
+    g.updateMatrixWorld(true);
+    const at = g.getWorldPosition(new THREE.Vector3());
+    const face = new THREE.Vector3(Math.sin(g.rotation.y), 0, Math.cos(g.rotation.y));
+    const side = new THREE.Vector3(face.z, 0, -face.x);
+    const tgt = at.clone().add(new THREE.Vector3(0, h * 0.55, 0));
+    this.orbit.target.copy(tgt);
+    this.dirCam.position.copy(tgt).add(face.multiplyScalar(h * 1.35)).add(side.multiplyScalar(h * 0.75)).add(new THREE.Vector3(0, h * 0.25, 0));
+    this.orbit.update();
     return true;
+  }
+  // the pose handle under the pointer (screen distance, so small handles are easy to hit), or null
+  _handleAt(e) {
+    if (!this.poseHandles || this.main !== 'director' || !this.w) return null;
+    const r = this.canvas.getBoundingClientRect();
+    const x = e.clientX - r.left, y = e.clientY - r.top;
+    const ins = this._insetRect();
+    if (x > ins.x && x < ins.x + ins.w && (this.h - y) > ins.y && (this.h - y) < ins.y + ins.h) return null;
+    this.dirCam.aspect = this.w / this.h; this.dirCam.updateProjectionMatrix(); this.dirCam.updateMatrixWorld();
+    let best = null, bestD = Infinity;
+    for (const [which, m] of Object.entries(this.poseHandles)) {
+      const c = m.position.clone().project(this.dirCam);
+      if (c.z > 1) continue;
+      const sx = ((c.x + 1) / 2) * this.w, sy = ((1 - c.y) / 2) * this.h;
+      // the handle's radius on screen
+      const rad = m.geometry.parameters.radius;
+      const edge = m.position.clone().add(new THREE.Vector3(0, rad, 0).applyQuaternion(this.dirCam.quaternion)).project(this.dirCam);
+      const pr = Math.hypot(((edge.x + 1) / 2) * this.w - sx, ((1 - edge.y) / 2) * this.h - sy);
+      const d = Math.hypot(x - sx, y - sy);
+      if (d <= Math.max(14, pr * 1.4) && d < bestD) { best = which; bestD = d; }
+    }
+    return best;
+  }
+  _handleHover(e) {
+    if (this._handleDrag) return;
+    const over = e.buttons === 0 && this._handleAt(e);
+    this.canvas.style.cursor = over ? 'grab' : '';
+  }
+  _handleDown(e) {
+    if (e.button !== 0) return;
+    const which = this._handleAt(e);
+    if (!which) return;
+    e.stopPropagation(); e.preventDefault();
+    this._down = null; // not a click
+    if (this.selection) this.select(null);
+    const m = this.poseHandles[which];
+    const normal = new THREE.Vector3(); this.dirCam.getWorldDirection(normal);
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, m.position.clone());
+    const orbitWas = this.orbit.enabled;
+    this.orbit.enabled = false; this.dragging = true; this._handleDrag = which;
+    this.canvas.style.cursor = 'grabbing';
+    const ray = new THREE.Raycaster(); const hit = new THREE.Vector3();
+    const move = (ev) => {
+      const r = this.canvas.getBoundingClientRect();
+      ray.setFromCamera(new THREE.Vector2(((ev.clientX - r.left) / this.w) * 2 - 1, -((ev.clientY - r.top) / this.h) * 2 + 1), this.dirCam);
+      if (!ray.ray.intersectPlane(plane, hit)) return;
+      m.position.copy(hit);
+      this._poseDrag(which);
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      this.orbit.enabled = orbitWas; this.dragging = false; this._handleDrag = null;
+      this.canvas.style.cursor = '';
+      this._placeHandles();
+      const pe = this.poseEdit; if (pe) this.cb.onPoseChange?.(pe.id, toCustom(pe.dirs, pe.ground, 'custom pose'));
+    };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
   }
   stopPoseEdit() {
     if (this.selection?.kind === 'phandle') this.select(null);
+    if (this.poseEdit && this._viewBeforePose) { this.dirCam.position.copy(this._viewBeforePose.pos); this.orbit.target.copy(this._viewBeforePose.target); this.orbit.update(); }
+    this._viewBeforePose = null;
     this.poseGroup.clear(); this.poseHandles = null; this.poseEdit = null;
   }
   _joint(which) {
@@ -434,7 +510,11 @@ export class Stage {
       this.dirCam.aspect = rect.w / rect.h; this.dirCam.updateProjectionMatrix();
       this.gizmos.visible = true; this.tcHelper.visible = this.main === 'director' && !!this.tc.object;
       r.setClearColor(clearColor); r.clear();
+      // while posing by hand, show only the pose handles (cameras and look-at dots get in the way up close)
+      const hidden = this.poseEdit ? this.gizmos.children.filter((o) => o !== this.poseGroup && o.visible) : [];
+      for (const o of hidden) o.visible = false;
       r.render(this.scene, this.dirCam);
+      for (const o of hidden) o.visible = true;
     } else {
       this.gizmos.visible = false; this.tcHelper.visible = false;
       r.setClearColor('#000000'); r.clear();

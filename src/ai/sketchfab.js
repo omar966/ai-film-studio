@@ -38,7 +38,7 @@ export async function upgradePieces(locationId, { only, onStep } = {}) {
       update((d) => {
         const L = d.bible.locations.find((x) => x.id === locationId);
         const q2 = L.set.props.find((x) => x.id === p.id); if (!q2) return;
-        Object.assign(q2, { type: 'model', modelId: meta.id, size: pieceSize(p), label: p.label || best.name, was: p.type });
+        Object.assign(q2, { type: 'model', modelId: meta.id, size: pieceSize(p), label: p.label || best.name, was: p.type }); delete L.set.starter;
       });
       n++;
     } catch (e) { useStore.getState().toast(`Sketchfab "${q}": ${e.message}`, 'error'); }

@@ -368,7 +368,7 @@ export default function ShotEditor() {
                 <input className="inp" placeholder="Describe a pose, e.g. 'hands on head in despair'" value={poseNote} onChange={(e) => setPoseNote(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && poseNote.trim() && runPoseAI('describe')} />
                 <Btn sm kind="ai" disabled={poseBusy || !poseNote.trim() || !aiReady()} onClick={() => runPoseAI('describe')}>Make it</Btn>
               </div>
-              {poseEditId && <p className="small" style={{ margin: '0 0 8px', color: 'var(--accent)' }}>Click a handle (cyan = left side, pink = right, yellow = head, green = chest) and drag it. Elbows and knees bend naturally.</p>}
+              {poseEditId && <p className="small" style={{ margin: '0 0 8px', color: 'var(--accent)' }}>Press on a coloured circle and drag it (cyan = left hand and foot, pink = right, yellow = head, green = chest). Elbows and knees bend naturally. Drag empty space to look around.</p>}
               <div className="small muted" style={{ marginBottom: 6 }}>Now: {poseLabel(layoutAt(layout, shot, t).characters[poseChar]?.pose || 'stand')}</div>
               <PoseGallery character={project.bible.characters.find((c) => c.id === poseChar)} pose={layout.characters[poseChar]?.pose || 'stand'} onPick={(p) => setCharPose(poseChar, p)} />
               <p className="small dim" style={{ margin: '6px 0 0' }}>{autoKey || shot.anim?.[sel.id]?.length ? `Sets a pose key at ${(t * shot.duration).toFixed(1)}s.` : own ? 'Applies to this shot only (it has its own blocking).' : 'Applies to every shot sharing the scene blocking. Make this shot independent above to change only this shot.'} Poses go into the prompt.</p>

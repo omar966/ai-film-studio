@@ -196,13 +196,14 @@ export function mergeBible(project, data) {
     if (!ex) { ex = { id: uid('lo'), name: norm(l.name), refs: [], scenes: [] }; bible.locations.push(ex); }
     if (l.description) ex.description = l.description;
     if (l.intExt) ex.intExt = l.intExt;
-    if (l.scenes) ex.scenes = [...new Set([...(ex.scenes || []), ...toSceneIds(l.scenes)])];
+    if (l.scenes) {
+      const ids = toSceneIds(l.scenes);
+      ex.scenes = [...new Set([...(ex.scenes || []), ...ids])];
+      // the AI says which scenes play here: that wins over matching names
+      for (const sc of project.scenes) if (ids.includes(sc.id)) attach(project, sc, ex);
+    }
   }
-  // link scenes to locations
-  for (const sc of project.scenes) {
-    const loc = byName(bible.locations, sc.location) || bible.locations.find((l) => norm(sc.location).startsWith(norm(l.name)));
-    if (loc) { sc.locationId = loc.id; if (!loc.scenes.includes(sc.id)) loc.scenes.push(sc.id); }
-  }
+  linkSceneLocations(project);
   // costumes: each lead / supporting character gets at least a default outfit
   for (const c of bible.characters) {
     if (!['lead', 'supporting'].includes(c.role)) continue;
@@ -212,11 +213,48 @@ export function mergeBible(project, data) {
   for (const sc of project.scenes) ensureLayout(project, sc);
 }
 
+function attach(project, sc, loc) {
+  if (sc.locationId && sc.locationId !== loc.id) { const old = project.bible.locations.find((l) => l.id === sc.locationId); if (old) old.scenes = (old.scenes || []).filter((x) => x !== sc.id); }
+  sc.locationId = loc.id;
+  loc.scenes = loc.scenes || [];
+  if (!loc.scenes.includes(sc.id)) loc.scenes.push(sc.id);
+}
+
+// Every scene belongs to a location, so its blocking, set and photos are the location's. Scenes without one (or
+// pointing at a deleted one) are linked by: the location's own scene list, the same name, the heading starting
+// with the name, the most words in common ("JOHN'S APARTMENT - KITCHEN" -> "JOHN'S KITCHEN"), or else a new
+// location made from the heading. Returns true when it changed anything.
+const STOP = new Set(['THE', 'AND', 'OF', 'INT', 'EXT', 'DAY', 'NIGHT', 'CONTINUOUS', 'LATER', 'MORNING', 'EVENING', 'DUSK', 'DAWN', 'SAME', 'TIME', 'MOMENTS']);
+const wordsOf = (s) => norm(s).split(/[^A-Z0-9']+/).map((w) => w.replace(/'S$/, '')).filter((w) => w.length > 2 && !STOP.has(w));
+export function linkSceneLocations(project) {
+  const locs = project.bible.locations;
+  let changed = false;
+  for (const sc of project.scenes) {
+    if (sc.locationId && locs.some((l) => l.id === sc.locationId)) continue;
+    let loc = locs.find((l) => (l.scenes || []).includes(sc.id))
+      || locs.find((l) => norm(l.name) === norm(sc.location))
+      || locs.find((l) => norm(l.name) && norm(sc.location).startsWith(norm(l.name)));
+    if (!loc) {
+      const sw = wordsOf(sc.location);
+      let best = 0;
+      for (const l of locs) {
+        const lw = wordsOf(l.name); if (!lw.length) continue;
+        const common = lw.filter((w) => sw.includes(w)).length;
+        const score = common / lw.length;
+        if (common && score >= 0.5 && score > best) { best = score; loc = l; }
+      }
+    }
+    if (!loc && sc.location) { loc = { id: uid('lo'), name: norm(sc.location), intExt: sc.intExt || 'INT', description: '', refs: [], scenes: [] }; locs.push(loc); }
+    if (loc) { attach(project, sc, loc); changed = true; }
+  }
+  return changed;
+}
+
 export function ensureLayout(project, scene, force = false) {
   const ids = sceneCharacterIds(project, scene);
   const lay = project.layouts[scene.id];
   if (!lay || force) {
-    project.layouts[scene.id] = { characters: autoBlocking(ids), props: lay?.props || defaultProps(scene) };
+    project.layouts[scene.id] = { characters: autoBlocking(ids), props: lay?.props || [] }; // furniture comes from the location's set (starter, photos or AI)
     return;
   }
   const missing = ids.filter((id) => !lay.characters[id]);
@@ -225,19 +263,6 @@ export function ensureLayout(project, scene, force = false) {
     let k = 0;
     for (const id of missing) { const p = extra[id]; lay.characters[id] = { ...p, x: p.x + 1.6 + k * 0.4, z: p.z + 1.2 }; k++; }
   }
-}
-
-function defaultProps(scene) {
-  const loc = (scene.location || '').toLowerCase();
-  const props = [];
-  const add = (type, x, z, rot = 0) => props.push({ id: uid('pr'), type, x, z, rot, scale: 1 });
-  if (/kitchen|diner|cafe|restaurant|bar|office|dining|table/.test(loc)) add('table', 0, -0.4);
-  if (/bedroom|motel|hotel/.test(loc)) add('bed', 0, -2.2);
-  if (/living|apartment|lounge/.test(loc)) add('sofa', 0, -2.4);
-  if (/car|truck|taxi|highway|road/.test(loc)) add('car', 0, -2.5, Math.PI / 2);
-  if (/forest|park|garden|woods/.test(loc)) { add('tree', -3, -3); add('tree', 3.5, -4); add('tree', -5, 1); }
-  if (/street|alley|dock|harbor|pier|city/.test(loc)) { add('pillar', -3, -3); add('box', 3, -2.5); }
-  return props;
 }
 
 // ---------- shots

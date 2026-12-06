@@ -5,6 +5,8 @@ import { uid } from './script/parse.js';
 import { mergeProviders } from './ai/providers.js';
 import { refreshLibrary } from './three/models.js';
 import { setCustomLook, lookFromPalette } from './film/vocab.js';
+import { fillStarterSets } from './film/starterSets.js';
+import { linkSceneLocations, recomputeRefSlots } from './film/breakdown.js';
 
 export const defaultDirection = () => ({
   answered: false,
@@ -68,7 +70,7 @@ export const useStore = create((set, get) => ({
 
   // All project edits go through here (immer + undo history)
   update: (fn, { history = true } = {}) => set((s) => {
-    const next = produce(s.project, fn);
+    const next = produce(s.project, (d) => { const r = fn(d); if (r !== undefined) return r; fillStarterSets(d); });
     if (next === s.project) return {};
     return history
       ? { project: next, past: [...s.past.slice(-MAX_HISTORY), s.project], future: [], dirty: true }
@@ -76,7 +78,7 @@ export const useStore = create((set, get) => ({
   }),
   undo: () => set((s) => (s.past.length ? { project: s.past[s.past.length - 1], past: s.past.slice(0, -1), future: [s.project, ...s.future], dirty: true } : {})),
   redo: () => set((s) => (s.future.length ? { project: s.future[0], future: s.future.slice(1), past: [...s.past, s.project], dirty: true } : {})),
-  loadProject: (project, filePath = null) => set({ project: { ...newProject(), ...project, direction: { ...defaultDirection(), ...(project.direction || {}) } }, filePath, past: [], future: [], dirty: false, editorShotId: null, selectedShotId: null }),
+  loadProject: (project, filePath = null) => set({ project: produce({ ...newProject(), ...project, direction: { ...defaultDirection(), ...(project.direction || {}) } }, (d) => { if (linkSceneLocations(d)) recomputeRefSlots(d); fillStarterSets(d); }), filePath, past: [], future: [], dirty: false, editorShotId: null, selectedShotId: null }),
 
   toast: (text, kind = 'info') => {
     const id = uid('t');
