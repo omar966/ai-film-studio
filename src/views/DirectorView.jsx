@@ -110,6 +110,10 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace }) {
   const [loop, setLoop] = useState(true);
   const [t, setT] = useState(0);
   const moving = JSON.stringify(shot.camera.start) !== JSON.stringify(shot.camera.end) || !!shot.anim;
+  const box = useRef(null);
+  const [full, setFull] = useState(false);
+  useEffect(() => { const h = () => setFull(document.fullscreenElement === box.current); document.addEventListener('fullscreenchange', h); return () => document.removeEventListener('fullscreenchange', h); }, []);
+  const toggleFull = () => { if (document.fullscreenElement) document.exitFullscreen?.(); else box.current?.requestFullscreen?.().catch(() => {}); };
   useEffect(() => {
     const st = new Stage(host.current, {
       onCameraChange: (which, k) => { if (which === 'start' || which === 'end') cbs.current.onCamera(which, k); },
@@ -135,7 +139,7 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace }) {
     st.play(); setPlaying(true);
   };
   return (
-    <div className="col" style={{ gap: 6 }}>
+    <div ref={box} className="col" style={{ gap: 6, ...(full ? { background: '#07080c', padding: 12, height: '100vh', boxSizing: 'border-box' } : {}) }}>
       <div className="row small" style={{ gap: 6 }}>
         <Segmented value={main} onChange={(m) => { stage.current?.pause(); setPlaying(false); setMain(m); }} options={[{ id: 'camera', label: 'Through the camera', hint: 'Fly the shot camera: drag to orbit, right-drag to slide, wheel to dolly, W A S D to move, Q E down and up (Shift = faster)' }, { id: 'director', label: 'Look around', hint: 'Orbit the set; click the green (start) or red (end) camera and drag its arrows' }]} />
         {moving && <Segmented value={key} onChange={(k) => { stage.current?.pause(); setPlaying(false); setKey(k); }} options={[{ id: 'start', label: 'Start' }, { id: 'end', label: 'End' }]} />}
@@ -143,8 +147,9 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace }) {
         <Btn sm icon={playing ? 'pause' : 'play'} onClick={play}>{playing ? 'Pause' : 'Play'}</Btn>
         <label className="row small" style={{ gap: 4, cursor: 'pointer' }}><input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} />Loop</label>
         <span className="dim" style={{ width: 70, textAlign: 'right' }}>{(t * shot.duration).toFixed(1)}s / {shot.duration}s</span>
+        <Btn sm kind="ghost" onClick={toggleFull} title={full ? 'Leave full screen (Esc)' : 'Full screen'}>{full ? 'Exit full screen' : 'Full screen'}</Btn>
       </div>
-      <div ref={host} className="livecam" style={{ width: '100%', aspectRatio: '16 / 10', borderRadius: 10, overflow: 'hidden', background: '#07080c', position: 'relative' }} />
+      <div ref={host} className="livecam" style={{ width: '100%', ...(full ? { flex: 1, minHeight: 0 } : { aspectRatio: '16 / 10' }), borderRadius: 10, overflow: 'hidden', background: '#07080c', position: 'relative' }} />
       <div className="small dim">{main === 'camera'
         ? <>Framing the <b style={{ color: key === 'end' ? '#f87171' : '#4ade80' }}>{key}</b> of the shot: drag to orbit, right-drag to slide, scroll to dolly in and out, <b>W A S D</b> to move and <b>Q E</b> to go down and up (Shift for faster). The small view shows the set from above.</>
         : 'Orbit around the set. Click the green (start) or red (end) camera, or its aim ball, and drag the arrows. People can be dragged too.'}</div>
