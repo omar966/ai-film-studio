@@ -19,7 +19,7 @@ const r2 = (v) => +(+v).toFixed(2);
 const r4 = (v) => +(+v).toFixed(4);
 const SPEED = { walk: 1.3, run: 3.6 }; // metres per second
 const POSE_IDS = new Set(POSES.map((p) => p.id));
-export const poseOk = (p, fallback = 'stand') => (POSE_IDS.has(p) ? p : fallback);
+export const poseOk = (p, fallback = 'stand') => (p && typeof p === 'object' && p.custom ? p : POSE_IDS.has(p) ? p : fallback);
 export const SEATS = ['chair', 'sofa', 'bench', 'bed', 'stool'];
 const poseOf = (c) => (typeof c?.pose === 'string' ? c.pose : c?.pose?.ground || 'stand');
 

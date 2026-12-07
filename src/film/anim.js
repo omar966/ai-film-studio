@@ -1,7 +1,7 @@
 // Keyframe animation for shots.
 // Camera: shot.camera.start / .end are the first and last keys; shot.camera.mid = [{ t: 0..1, pos, target, lens, roll }].
 // Characters: shot.anim[charId] = [{ t: 0..1, x, z, rot, pose }]. Without keys a character holds its scene blocking.
-import { gaitDirs, blendDirs, dirsOf, poseById } from '../three/rig.js';
+import { gaitDirs, blendDirs, dirsOf, poseById, poseLabel, twistOf, blendTwist } from '../three/rig.js';
 
 const lerp = (a, b, f) => a + (b - a) * f;
 const lerp3 = (a, b, f) => [lerp(a[0], b[0], f), lerp(a[1], b[1], f), lerp(a[2], b[2], f)];
@@ -70,7 +70,7 @@ function withPose(state, a, b, f, dist, duration, moving, tSec = 0) {
   const bf = f < 0.65 ? 0 : ease((f - 0.65) / 0.35);
   if (bf <= 0) return { ...state, pose: gait(pa) ? { dirs: dirsA, ground: pa } : pa };
   if (bf >= 1) return { ...state, pose: pb };
-  return { ...state, pose: { dirs: blendDirs(dirsA, dirsOf(pb), bf), ground: bf > 0.5 ? pb : pa } };
+  return { ...state, pose: { dirs: blendDirs(dirsA, dirsOf(pb), bf), ground: bf > 0.5 ? (pb?.ground || pb) : (pa?.ground || pa), twist: blendTwist(twistOf(pa), twistOf(pb), bf) } };
 }
 
 // Layout (scene blocking) as it is at time t of a shot
@@ -91,7 +91,7 @@ export function motionPhrases(project, shot, analyzeAt) {
     if (!ch) continue;
     const ks = keys.slice().sort((a, b) => a.t - b.t);
     const poses = [];
-    for (const k of ks) { const p = poseById(k.pose || 'stand').phrase; if (poses[poses.length - 1] !== p) poses.push(p); }
+    for (const k of ks) { const p = k.pose && typeof k.pose === 'object' ? poseLabel(k.pose) : poseById(k.pose || 'stand').phrase; if (poses[poses.length - 1] !== p) poses.push(p); }
     const a = ks[0], b = ks[ks.length - 1];
     let move = '';
     if (Math.hypot(b.x - a.x, b.z - a.z) > 0.5 && analyzeAt) {

@@ -332,6 +332,7 @@ function addModel(buf, meta) {
   writeModelIndex([...readModelIndex(), entry]);
   return entry;
 }
+ipcMain.handle('win:fullscreen', (_e, on) => { if (win && !win.isDestroyed()) win.setFullScreen(!!on); return true; });
 ipcMain.handle('models:list', () => readModelIndex());
 // Files that ship with the app (default mannequins)
 ipcMain.handle('asset:read', (_e, rel) => {

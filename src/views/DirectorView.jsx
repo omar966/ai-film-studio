@@ -17,9 +17,10 @@ import { mergeBible, heuristicBible, ensureLayout } from '../film/breakdown.js';
 import { locationSet, sceneLighting } from '../three/lighting.js';
 import { Stage } from '../three/Stage.js';
 import { lookById } from '../film/vocab.js';
-import { POSES } from '../three/rig.js';
+import { POSES, toCustom, dirsOf, twistOf, mirrorPose } from '../three/rig.js';
+import { HAND_PROPS } from '../three/handProps.js';
 import { deleteShot } from '../film/shotOps.js';
-import { aiBeatIdeas, aiDirectRemaining, runSequential } from '../ai/tasks.js';
+import { aiBeatIdeas, aiDirectRemaining, runSequential, aiPoseFromWords } from '../ai/tasks.js';
 import { aiReady } from '../ai/run.js';
 import { titleCase } from '../export/promptBuilder.js';
 
@@ -100,10 +101,11 @@ function Idea({ project, scene, idea, prev, onUse }) {
 // The shot's camera in a live 3D view, like framing a camera in Blender: look through it and fly it (drag to orbit,
 // right-drag to slide, wheel to dolly, W A S D / Q E to fly), or look around the set and drag the camera gizmos.
 // Play loops the shot so you can watch the move while you adjust it.
-function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace, duration, lim, onDuration, poseId, onPose, onPick }) {
+function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace, duration, lim, onDuration, poseId, onPose, onPick, focusId }) {
   const host = useRef(null);
   const stage = useRef(null);
   const cbs = useRef({}); cbs.current = { onCamera, onPlace, onPose, onPick };
+  const lockRef = useRef(true), focusRef = useRef(focusId); focusRef.current = focusId;
   const [main, setMain] = useState('camera');
   const [key, setKey] = useState('start');
   const [playing, setPlaying] = useState(false);
@@ -111,9 +113,25 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace, duration,
   const [t, setT] = useState(0);
   const moving = JSON.stringify(shot.camera.start) !== JSON.stringify(shot.camera.end) || !!shot.anim;
   const box = useRef(null);
+  // full screen: the panel covers the whole window (works everywhere), and the desktop app also makes the window full screen
   const [full, setFull] = useState(false);
-  useEffect(() => { const h = () => setFull(document.fullscreenElement === box.current); document.addEventListener('fullscreenchange', h); return () => document.removeEventListener('fullscreenchange', h); }, []);
-  const toggleFull = () => { if (document.fullscreenElement) document.exitFullscreen?.(); else box.current?.requestFullscreen?.().catch(() => {}); };
+  useEffect(() => {
+    if (window.api?.setFullScreen) window.api.setFullScreen(full).catch(() => {});
+    else if (full && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+    else if (!full && document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+    if (!full) return;
+    const esc = (e) => { if (e.key === 'Escape') setFull(false); };
+    const left = () => { if (!window.api?.setFullScreen && !document.fullscreenElement) setFull(false); };
+    window.addEventListener('keydown', esc); document.addEventListener('fullscreenchange', left);
+    return () => { window.removeEventListener('keydown', esc); document.removeEventListener('fullscreenchange', left); };
+  }, [full]);
+  useEffect(() => () => { if (window.api?.setFullScreen) window.api.setFullScreen(false).catch(() => {}); }, []);
+  const toggleFull = () => setFull((f) => !f);
+  // lock the camera to the view (Blender): on = moving around in the camera view moves the shot camera
+  const [lock, setLock] = useState(() => { try { return localStorage.getItem('afs.lockCam') !== '0'; } catch (_) { return true; } });
+  lockRef.current = lock;
+  useEffect(() => { stage.current?.setLock(lock); try { localStorage.setItem('afs.lockCam', lock ? '1' : '0'); } catch (_) { /* private mode */ } }, [lock]);
+  useEffect(() => { stage.current?.setFocus(focusId); }, [focusId]);
   useEffect(() => {
     const st = new Stage(host.current, {
       onCameraChange: (which, k) => { if (which === 'start' || which === 'end') cbs.current.onCamera(which, k); },
@@ -123,7 +141,9 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace, duration,
       onEditKey: (k) => setKey(k === 'end' ? 'end' : 'start'),
       onPoseChange: (id, pose) => cbs.current.onPose?.(id, pose),
       onSelect: (sel) => { if (sel?.kind === 'character') cbs.current.onPick?.(sel.id); },
+      onMain: (m) => setMain(m),
     });
+    st.setLock(lockRef.current); st.setFocus(focusRef.current);
     stage.current = st;
     window.__afsLiveStage = st; // for debugging from devtools
     return () => st.dispose();
@@ -133,7 +153,12 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace, duration,
     stage.current.setData({ scene, layout: { ...shotLayout(project, shot), lighting: sceneLighting(project, scene.id) }, characters: project.bible.characters, look: lookById(project.direction.look), aspect, shot, set: locationSet(project, scene.id) });
   }, [project, shot, scene?.id, aspect]);
   const posingRef = useRef(poseId); posingRef.current = poseId;
-  useEffect(() => { stage.current?.setMain(main); if (stage.current && main === 'director' && !posingRef.current) stage.current.frameDirector(); }, [main]);
+  useEffect(() => {
+    const st = stage.current; if (!st) return;
+    if (st.main !== main) st.setMain(main);
+    if (main === 'director' && !posingRef.current && !st._keepView) st.frameDirector();
+    st._keepView = false;
+  }, [main]);
   useEffect(() => { stage.current?.setEditKey(key); if (!playing) stage.current?.setTime(key === 'end' ? 1 : 0); }, [key]);
   useEffect(() => { if (stage.current) stage.current.loop = loop; }, [loop]);
   useEffect(() => { if (!moving && key === 'end') setKey('start'); }, [moving]);
@@ -149,9 +174,12 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace, duration,
     st.play(); setPlaying(true);
   };
   return (
-    <div ref={box} className="col" style={{ gap: 6, ...(full ? { background: '#07080c', padding: 12, height: '100vh', boxSizing: 'border-box' } : {}) }}>
-      <div className="row small" style={{ gap: 6 }}>
-        <Segmented value={main} onChange={(m) => { stage.current?.pause(); setPlaying(false); setMain(m); }} options={[{ id: 'camera', label: 'Through the camera', hint: 'Fly the shot camera: drag to orbit, right-drag to slide, wheel to dolly, W A S D to move, Q E down and up (Shift = faster)' }, { id: 'director', label: 'Look around', hint: 'Orbit the set; click the green (start) or red (end) camera and drag its arrows' }]} />
+    <div ref={box} className="col" style={{ gap: 6, ...(full ? { position: 'fixed', inset: 0, zIndex: 5000, background: '#07080c', padding: 12, boxSizing: 'border-box' } : {}) }}>
+      <div className="row small" style={{ gap: 6, flexWrap: 'wrap' }}>
+        <Segmented value={main} onChange={(m) => { stage.current?.pause(); setPlaying(false); setMain(m); }} options={[{ id: 'camera', label: 'Camera view', hint: 'Look through the shot camera' }, { id: 'director', label: 'Free view', hint: 'Look around the set without touching the shot: drag to orbit, right-drag to slide, wheel to zoom, W A S D Q E to fly, F to frame what is selected' }]} />
+        <Btn sm kind={lock ? 'primary' : 'ghost'} icon={lock ? 'lock' : 'unlock'} onClick={() => setLock((v) => !v)} title={lock ? 'Camera locked to the view: moving around in the camera view moves the shot camera. Click to unlock (then moving around only looks around).' : 'Camera not locked: moving around in the camera view takes you to the free view and leaves the shot as it is. Click to lock and move the camera.'}>{lock ? 'Camera follows view' : 'Camera stays'}</Btn>
+        {main === 'director' && !poseId && <Btn sm kind="ghost" icon="camera" onClick={() => { stage.current?.cameraToView(); }} title="Put the shot camera exactly where you are looking from now">Camera to view</Btn>}
+        <Btn sm kind="ghost" icon="focus" onClick={() => stage.current?.frameSelected()} title="Frame what is selected, or everyone in the shot (F)">Frame (F)</Btn>
         {moving && <Segmented value={key} onChange={(k) => { stage.current?.pause(); setPlaying(false); setKey(k); }} options={[{ id: 'start', label: 'Start' }, { id: 'end', label: 'End' }]} />}
         <span className="grow" />
         <Btn sm icon={playing ? 'pause' : 'play'} onClick={play}>{playing ? 'Pause' : 'Play'}</Btn>
@@ -160,12 +188,89 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace, duration,
         <span className="muted" title="How long the shot lasts">Length</span>
         <input type="range" min={lim.min} max={lim.max} step="1" value={duration} onChange={(e) => onDuration(Number(e.target.value))} style={{ width: 90, accentColor: 'var(--accent)' }} />
         <span style={{ width: 26 }}>{duration}s</span>
-        <Btn sm kind="ghost" onClick={toggleFull} title={full ? 'Leave full screen (Esc)' : 'Full screen'}>{full ? 'Exit full screen' : 'Full screen'}</Btn>
+        <Btn sm kind={full ? 'primary' : 'ghost'} icon="expand" onClick={toggleFull} title={full ? 'Leave full screen (Esc)' : 'Full screen'}>{full ? 'Exit full screen' : 'Full screen'}</Btn>
       </div>
       <div ref={host} className="livecam" style={{ width: '100%', ...(full ? { flex: 1, minHeight: 0 } : { aspectRatio: '16 / 10' }), borderRadius: 10, overflow: 'hidden', background: '#07080c', position: 'relative' }} />
-      <div className="small dim">{poseId ? 'Posing: press on a coloured ball and drag it (cyan = left hand and foot, pink = right, yellow = head, green = chest). Elbows and knees bend by themselves. Click Done in the character panel when finished.' : main === 'camera'
-        ? <>Framing the <b style={{ color: key === 'end' ? '#f87171' : '#4ade80' }}>{key}</b> of the shot: drag to orbit, right-drag to slide, scroll to dolly in and out, <b>W A S D</b> to move and <b>Q E</b> to go down and up (Shift for faster). The small view shows the set from above.</>
-        : 'Orbit around the set. Click the green (start) or red (end) camera, or its aim ball, and drag the arrows. People can be dragged too.'}</div>
+      <div className="small dim">{poseId ? <>Posing: drag a coloured ball to pull a hand, foot, the head or chest (cyan = left, pink = right; elbows and knees bend by themselves). Click a <b>white ring</b> on a joint to turn just that joint with the rotate rings: turn the head, twist the chest, swing an arm. Or type what you want in the character panel.</> : main === 'camera'
+        ? (lock ? <>Moving the <b style={{ color: key === 'end' ? '#f87171' : '#4ade80' }}>{key}</b> camera of the shot: drag to orbit, right-drag to slide, scroll to dolly, <b>W A S D</b> / <b>Q E</b> to fly (Shift = faster), <b>F</b> to frame the selected person. Click someone to select them.</>
+          : <>Camera stays where it is: drag, scroll or W A S D take you to the free view. Lock the camera to move the shot.</>)
+        : <>Free view: orbit, slide, zoom and fly (W A S D Q E) around the set. <b>F</b> frames what is selected. Click a camera or its aim ball and drag the arrows, or press <b>Camera to view</b> to shoot from where you are.</>}</div>
+    </div>
+  );
+}
+
+// Faster posing for the selected person: say what they do (AI), quick fixes, and things in their hands
+const groundOf = (p) => (typeof p === 'string' ? (p.startsWith('clip:') ? 'stand' : p) : p?.ground || 'stand');
+function CharTools({ shot, id, c, camPos, ready, onChar, onMove }) {
+  const toast = useStore((s) => s.toast);
+  const [words, setWords] = useState('');
+  const [busy, setBusy] = useState(null);
+  const cur = c.pose || 'stand';
+  const go = async (animate) => {
+    if (!words.trim()) { toast(animate ? 'Type what they do during the shot, e.g. "walks to the window and looks out"' : 'Type the pose, e.g. "arms crossed, looking down"', 'info'); return; }
+    setBusy(animate ? 'anim' : 'pose');
+    try {
+      const r = await aiPoseFromWords(shot, id, cur, words.trim(), { animate });
+      const patch = { pose: r.pose };
+      if (Object.keys(r.hold || {}).length) patch.hold = { ...(c.hold || {}), ...r.hold };
+      onChar(patch);
+      if (r.end) {
+        const rot = c.rot || 0, f = r.end.forward, l = r.end.left;
+        const x = c.x + f * Math.sin(rot) + l * Math.cos(rot), z = c.z + f * Math.cos(rot) - l * Math.sin(rot);
+        onMove({ x: +x.toFixed(2), z: +z.toFixed(2), rot: +(rot + (r.end.turn * Math.PI) / 180).toFixed(4), pose: r.end.pose, gait: r.end.gait === 'run' ? 'run' : 'walk' });
+      }
+      toast(r.end ? `Animated: ${r.pose.label} → ${r.end.pose.label}. Press Play.` : `Pose: ${r.pose.label}`, 'good');
+      setWords('');
+    } catch (e) { toast(e.message, 'error'); }
+    setBusy(null);
+  };
+  const lookAtCam = () => {
+    const rot = c.rot || 0;
+    let rel = Math.atan2(camPos[0] - c.x, camPos[2] - c.z) - rot; rel = Math.atan2(Math.sin(rel), Math.cos(rel));
+    const deg = (rel * 180) / Math.PI;
+    const tw = { ...(twistOf(cur) || {}), head: Math.round(Math.max(-80, Math.min(80, deg * 0.75))), spine: Math.round(Math.max(-30, Math.min(30, deg * 0.25))) };
+    onChar({ pose: toCustom(dirsOf(cur), groundOf(cur), 'looking at the camera', tw) });
+  };
+  const hold = c.hold || {};
+  const setHold = (side, v) => { const h = { ...hold }; if (v) h[side] = v; else delete h[side]; onChar({ hold: Object.keys(h).length ? h : undefined }); };
+  const tweak = (side, patch) => setHold(side, { ...hold[side], ...patch });
+  const rotOf = (side) => hold[side]?.rot || [0, 0, 0];
+  const slider = (label, title, value, min, max, step, on, unit = '°') => (
+    <><span className="muted" title={title}>{label}</span><input type="range" min={min} max={max} step={step} value={value} onChange={(e) => on(Number(e.target.value))} title={title} style={{ flex: 1, minWidth: 50, accentColor: 'var(--accent)' }} /><span style={{ width: 34 }}>{unit === 'x' ? `${value.toFixed(1)}x` : `${Math.round(value)}${unit}`}</span></>
+  );
+  return (
+    <div className="col" style={{ gap: 6, marginBottom: 8 }}>
+      <div className="row small" style={{ gap: 6 }}>
+        <input className="inp grow" value={words} disabled={!!busy} onChange={(e) => setWords(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') go(e.shiftKey); }}
+          placeholder={ready ? 'Say it: "arms crossed, looking at the floor" or "walks to the door and turns back"' : 'Connect the AI in Settings to pose by describing'} style={{ minWidth: 120, padding: '4px 8px' }} title="Enter = Pose, Shift+Enter = Animate" />
+        <Btn sm icon="sparkle" disabled={!ready || !!busy} onClick={() => go(false)} title="Set the pose from your words (or fix the current one: &quot;lower the left arm&quot;)">{busy === 'pose' ? 'Posing...' : 'Pose'}</Btn>
+        <Btn sm icon="play" disabled={!ready || !!busy} onClick={() => go(true)} title="Make them do it during the shot: a start pose, an end pose, and any walking or turning">{busy === 'anim' ? 'Animating...' : 'Animate'}</Btn>
+      </div>
+      <div className="row small" style={{ gap: 6, flexWrap: 'wrap' }}>
+        <span className="muted">Quick fix</span>
+        <Btn sm kind="ghost" icon="eye" onClick={lookAtCam} title="Turn the head (and a little of the chest) towards the camera">Look at camera</Btn>
+        <Btn sm kind="ghost" icon="refresh" onClick={() => onChar({ pose: mirrorPose(cur) })} title="Swap left and right">Mirror</Btn>
+        {twistOf(cur) && <Btn sm kind="ghost" onClick={() => onChar({ pose: toCustom(dirsOf(cur), groundOf(cur), 'custom pose') })} title="Face the head and chest forward again">Face forward</Btn>}
+      </div>
+      <div className="row small" style={{ gap: 6, flexWrap: 'wrap' }}>
+        <span className="muted">Holds</span>
+        {['R', 'L'].map((side) => (
+          <select key={side} className="inp" style={{ width: 150, padding: '3px 6px' }} value={hold[side]?.item || ''} onChange={(e) => setHold(side, e.target.value ? { item: e.target.value } : null)} title={`Something in their ${side === 'R' ? 'right' : 'left'} hand`}>
+            <option value="">{side === 'R' ? 'Right hand: empty' : 'Left hand: empty'}</option>
+            {HAND_PROPS.map((h) => <option key={h.id} value={h.id}>{`${side === 'R' ? 'Right' : 'Left'}: ${h.label}`}</option>)}
+          </select>
+        ))}
+      </div>
+      {['R', 'L'].filter((side) => hold[side]).map((side) => (
+        <div key={side} className="small" style={{ display: 'grid', gridTemplateColumns: 'auto 1fr 38px auto 1fr 38px', gap: '4px 6px', alignItems: 'center' }}>
+          <b style={{ gridColumn: '1 / 6' }}>{`${side === 'R' ? 'Right hand' : 'Left hand'}: ${HAND_PROPS.find((h) => h.id === hold[side].item)?.label || ''}`}</b>
+          <Btn sm kind="ghost danger" icon="trash" onClick={() => setHold(side, null)} title="Empty this hand" />
+          {slider('Turn', 'Turn it around the fist', rotOf(side)[1], -180, 180, 5, (v) => tweak(side, { rot: [rotOf(side)[0], v, rotOf(side)[2]] }))}
+          {slider('Tilt', 'Tilt it forward or back', rotOf(side)[0], -180, 180, 5, (v) => tweak(side, { rot: [v, rotOf(side)[1], rotOf(side)[2]] }))}
+          {slider('Roll', 'Roll it sideways', rotOf(side)[2], -180, 180, 5, (v) => tweak(side, { rot: [rotOf(side)[0], rotOf(side)[1], v] }))}
+          {slider('Size', 'Make it bigger or smaller', hold[side].scale || 1, 0.3, 3, 0.05, (v) => tweak(side, { scale: v }), 'x')}
+        </div>
+      ))}
     </div>
   );
 }
@@ -495,7 +600,7 @@ export default function DirectorView() {
                 <div className="col" style={{ gap: 8, minWidth: 0 }}>
                   <Segmented value={look3d} onChange={setLook3d} options={[{ id: 'live', label: 'Live camera', hint: 'Fly the camera in 3D and play the shot on a loop' }, { id: 'frames', label: 'Start and end frames' }]} />
                   {look3d === 'live' ? <LiveCamera project={P} shot={vshot} scene={scene} aspect={aspect} duration={draft.duration} lim={lim} onDuration={(v) => setField('duration', v)}
-                    poseId={posing} onPose={(id, pose) => editChar(id, { pose })} onPick={(id) => setSel(id)} onCamera={(which, k) => setCamAbs(which, k)} onPlace={(chs) => { for (const [id, c] of Object.entries(chs)) { const o = L?.characters?.[id]; if (o && (Math.abs(o.x - c.x) > 0.01 || Math.abs(o.z - c.z) > 0.01 || Math.abs((o.rot || 0) - (c.rot || 0)) > 0.01)) editChar(id, { x: c.x, z: c.z, rot: c.rot }); } }} /> : <>
+                    poseId={posing} focusId={sel} onPose={(id, pose) => editChar(id, { pose })} onPick={(id) => setSel(id)} onCamera={(which, k) => setCamAbs(which, k)} onPlace={(chs) => { for (const [id, c] of Object.entries(chs)) { const o = L?.characters?.[id]; if (o && (Math.abs(o.x - c.x) > 0.01 || Math.abs(o.z - c.z) > 0.01 || Math.abs((o.rot || 0) - (c.rot || 0)) > 0.01)) editChar(id, { x: c.x, z: c.z, rot: c.rot }); } }} /> : <>
                   <div className="frames2">
                     <Frame args={shotFrameArgs(P, vshot, 'start', 560)} label="Start" />
                     {moving ? <Frame args={shotFrameArgs(P, vshot, t >= 1 ? 'end' : t, 560)} label={t >= 1 ? 'End' : `At ${(t * vshot.duration).toFixed(1)}s`} /> : <div className="f empty small dim">Nothing moves: add a camera move, or switch the plan to Moves and drag someone</div>}
@@ -550,6 +655,7 @@ export default function DirectorView() {
                         <input type="range" min="0.3" max="3" step="0.05" value={selC.scale || 1} onChange={(e) => editChar(sel, { scale: Number(e.target.value) })} style={{ flex: 1, minWidth: 60, accentColor: 'var(--accent)' }} title="Scale them in this shot (a giant, a child, a figure in the distance)" />
                         <span style={{ width: 36 }}>{(selC.scale || 1).toFixed(2)}x</span>
                       </div>
+                      <CharTools shot={vshot} id={sel} c={selC} camPos={vshot.camera.start.pos} ready={ready} onChar={(patch) => editChar(sel, patch)} onMove={(patch) => editMove(sel, patch)} />
                       {selM ? (
                         <>
                           <div className="row small" style={{ gap: 4 }}><span className="muted grow">During the shot: {selM.gait === 'run' ? 'runs' : 'walks'} {Math.hypot(selM.x - selC.x, selM.z - selC.z).toFixed(1)} m, ends</span><Btn sm kind="ghost" onClick={() => editMove(sel, { gait: selM.gait === 'run' ? 'walk' : 'run' })}>{selM.gait === 'run' ? 'Walk instead' : 'Run instead'}</Btn><Btn sm kind="ghost danger" icon="trash" onClick={() => dropMove(sel)}>Stays put</Btn></div>

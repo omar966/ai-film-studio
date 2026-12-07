@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { buildCustom } from './shapes.js';
 import { vfovDeg } from '../film/camera.js';
+import { syncHeld, placeHeld } from './handProps.js';
 import { buildMannequin, findRig, applyPose, bodyType, dirsOf, characterModel } from './rig.js';
 import { getLoaded, loadModel, instantiate } from './models.js';
 import { instantiateMannequin, loadMannequin, mannequinReady, mannequinFailed } from './mannequins.js';
@@ -84,9 +85,11 @@ export function setPose(g, pose = 'stand') {
     mixer.stopAllAction();
     mixer.clipAction(clip).play();
     mixer.setTime(Number(t || 0));
+    placeHeld(g);
     return;
   }
-  if (rig) applyPose(g, body, rig, pose && pose.custom ? { dirs: dirsOf(pose), ground: pose.ground || 'stand' } : pose);
+  if (rig) applyPose(g, body, rig, pose && pose.custom ? { dirs: dirsOf(pose), ground: pose.ground || 'stand', twist: pose.twist || null } : pose);
+  placeHeld(g);
 }
 
 export function makeProp(type, palette = ['#888', '#666', '#aaa']) {
@@ -306,6 +309,8 @@ export class World {
       }
       obj.position.set(pos.x, this.groundAt(pos.x, pos.z), pos.z); obj.rotation.y = pos.rot || 0; obj.scale.setScalar(pos.scale || 1);
       if (obj.userData.pose !== (pos.pose || 'stand') || obj.userData.posedRot !== obj.rotation.y) { setPose(obj, pos.pose || 'stand'); obj.userData.posedRot = obj.rotation.y; }
+      const hs = pos.hold ? JSON.stringify(pos.hold) : '';
+      if (obj.userData.holdSig !== hs) { obj.userData.holdSig = hs; syncHeld(obj, pos.hold); }
     }
     const props = layout?.props || [];
     const pw = new Set(props.map((p) => p.id));

@@ -7,7 +7,7 @@ import { World, applyKey, textSprite, LABEL_LAYER } from './world.js';
 import { sampleCamera, vfov } from '../film/camera.js';
 import { layoutAt, hasAnim } from '../film/anim.js';
 import { placeLight } from './lighting.js';
-import { dirsOf, twoBone, toCustom } from './rig.js';
+import { dirsOf, twoBone, toCustom, twistOf, SEG_JOINTS, SEG_CHILDREN } from './rig.js';
 import { setPose } from './world.js';
 
 const COLORS = { start: '#4ade80', end: '#f87171', other: '#8b93a7', mid: '#fbbf24', cur: '#f5b544' };
@@ -65,6 +65,10 @@ export class Stage {
     this.tc.addEventListener('dragging-changed', (e) => { this.orbit.enabled = !e.value; this.dragging = e.value; });
     this.tc.addEventListener('objectChange', () => this._objectMoved());
     this.tc.addEventListener('mouseUp', () => this._commitSelection());
+    this.tc.addEventListener('mouseDown', () => this._fkStart());
+    // turning one joint (forward kinematics): the rotate gizmo sits on this stand-in, lined up with the bone
+    this.fkProxy = new THREE.Object3D();
+    this.scene.add(this.fkProxy);
 
     this.gizmos = new THREE.Group();
     this.scene.add(this.gizmos);
@@ -108,16 +112,24 @@ export class Stage {
     this.canvas.addEventListener('pointerdown', (e) => { this._down = { x: e.clientX, y: e.clientY }; });
     this.canvas.addEventListener('pointerup', (e) => this._click(e));
     // fly the shot camera with the keyboard while looking through it (W/S forward and back, A/D sideways, Q/E down and up, Shift = faster)
-    this.keys = new Set(); this.hover = false; this.loop = false;
+    // F frames what is selected. Lock (like Blender's "lock camera to view"): on = moving around in the camera view
+    // moves the shot camera; off = the camera stays put and any move there takes you to the free view.
+    this.keys = new Set(); this.hover = false; this.loop = false; this.lockCam = true; this.focusId = null; this._tween = null;
     this._onKeyDown = (e) => {
-      if (!this.hover || this.main !== 'camera' || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
-      const k = e.key.toLowerCase(); if (!'wasdqe'.includes(k) || k.length !== 1) return;
-      e.preventDefault(); this.keys.add(k); if (e.shiftKey) this.keys.add('shift');
+      if (!this.hover || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+      const k = e.key.toLowerCase();
+      if (k === 'f') { e.preventDefault(); if (!e.repeat) this.frameSelected(); return; }
+      if (k.length !== 1 || !'wasdqe'.includes(k)) return;
+      e.preventDefault();
+      if (this.main === 'camera' && !this.lockCam) this._toFreeView();
+      this.keys.add(k); if (e.shiftKey) this.keys.add('shift');
     };
     this._onKeyUp = (e) => {
       const k = e.key.toLowerCase(); if (k === 'shift') this.keys.delete('shift');
-      if (this.keys.delete(k) && ![...this.keys].some((x) => 'wasdqe'.includes(x))) { this.keys.clear(); this._commitCamera(this.autoKey ? 'cur' : this.editKey); }
+      if (this.keys.delete(k) && ![...this.keys].some((x) => 'wasdqe'.includes(x))) { this.keys.clear(); if (this._flewShot) { this._flewShot = false; this._commitCamera(this.autoKey ? 'cur' : this.editKey); } }
     };
+    this._onWheelCap = (e) => { if (this.main === 'camera' && !this.lockCam && !this._inInset(e)) this._toFreeView(); };
+    container.addEventListener('wheel', this._onWheelCap, { capture: true, passive: true });
     window.addEventListener('keydown', this._onKeyDown); window.addEventListener('keyup', this._onKeyUp);
     this.canvas.addEventListener('pointerenter', () => { this.hover = true; });
     this.canvas.addEventListener('pointerleave', () => { this.hover = false; });
@@ -133,6 +145,7 @@ export class Stage {
     cancelAnimationFrame(this.raf);
     this.container.removeEventListener('pointerdown', this._onHandleDown, true);
     this.container.removeEventListener('pointermove', this._onHandleHover);
+    this.container.removeEventListener('wheel', this._onWheelCap, { capture: true });
     this.ro.disconnect();
     window.removeEventListener('keydown', this._onKeyDown); window.removeEventListener('keyup', this._onKeyUp);
     this.tc.detach(); this.tc.dispose(); this.orbit.dispose(); this.lensOrbit.dispose();
@@ -181,10 +194,17 @@ export class Stage {
     const ground = typeof cur === 'string' ? (cur.startsWith('clip:') ? 'stand' : cur) : (cur.ground && typeof cur.ground === 'string' ? cur.ground : 'stand');
     const dirs = {};
     for (const [k, v] of Object.entries(dirsOf(typeof cur === 'string' && cur.startsWith('clip:') ? 'stand' : cur))) if (v) dirs[k] = v.clone();
-    this.poseEdit = { id, dirs, ground };
+    this.poseEdit = { id, dirs, ground, twist: { ...(twistOf(cur) || {}) } };
     const h = g.userData.body?.userData.height || 1.75;
     const mk = (which, color) => { const m = new THREE.Mesh(new THREE.SphereGeometry(0.055 * Math.max(0.6, h / 1.75), 16, 12), new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.95 })); m.renderOrder = 998; m.userData = { kind: 'phandle', which }; this.poseGroup.add(m); return m; };
     this.poseHandles = { handL: mk('handL', '#22d3ee'), handR: mk('handR', '#f472b6'), footL: mk('footL', '#22d3ee'), footR: mk('footR', '#f472b6'), head: mk('head', '#facc15'), chest: mk('chest', '#a3e635') };
+    // white rings on the joints: click one to turn that joint with a rotate gizmo (turn the head, twist the chest, swing a leg)
+    const sc = Math.max(0.6, h / 1.75);
+    this.fkHandles = {};
+    for (const seg of Object.keys(SEG_JOINTS)) {
+      const m = new THREE.Mesh(new THREE.TorusGeometry(0.042 * sc, 0.008 * sc, 8, 28), new THREE.MeshBasicMaterial({ color: '#f8fafc', depthTest: false, transparent: true, opacity: 0.85 }));
+      m.renderOrder = 999; m.userData = { kind: 'fk', seg }; this.poseGroup.add(m); this.fkHandles[seg] = m;
+    }
     this._placeHandles();
     // zoom the view in on the character so the handles are big enough to grab
     if (!this._viewBeforePose) this._viewBeforePose = { pos: this.dirCam.position.clone(), target: this.orbit.target.clone() };
@@ -207,12 +227,13 @@ export class Stage {
     if (x > ins.x && x < ins.x + ins.w && (this.h - y) > ins.y && (this.h - y) < ins.y + ins.h) return null;
     this.dirCam.aspect = this.w / this.h; this.dirCam.updateProjectionMatrix(); this.dirCam.updateMatrixWorld();
     let best = null, bestD = Infinity;
-    for (const [which, m] of Object.entries(this.poseHandles)) {
+    const all = [...Object.entries(this.poseHandles), ...Object.entries(this.fkHandles || {}).map(([k, m]) => ['fk:' + k, m])];
+    for (const [which, m] of all) {
       const c = m.position.clone().project(this.dirCam);
       if (c.z > 1) continue;
       const sx = ((c.x + 1) / 2) * this.w, sy = ((1 - c.y) / 2) * this.h;
       // the handle's radius on screen
-      const rad = m.geometry.parameters.radius;
+      const rad = m.geometry.parameters.radius + (m.geometry.parameters.tube || 0);
       const edge = m.position.clone().add(new THREE.Vector3(0, rad, 0).applyQuaternion(this.dirCam.quaternion)).project(this.dirCam);
       const pr = Math.hypot(((edge.x + 1) / 2) * this.w - sx, ((1 - edge.y) / 2) * this.h - sy);
       const d = Math.hypot(x - sx, y - sy);
@@ -223,14 +244,17 @@ export class Stage {
   _handleHover(e) {
     if (this._handleDrag) return;
     const over = e.buttons === 0 && this._handleAt(e);
-    this.canvas.style.cursor = over ? 'grab' : '';
+    this.canvas.style.cursor = over ? (over.startsWith('fk:') ? 'pointer' : 'grab') : '';
   }
   _handleDown(e) {
+    // camera not locked to the view: moving around in the camera view leaves it for the free view (the shot stays as it is)
+    if (this.main === 'camera' && !this.lockCam && !this._inInset(e)) { this._toFreeView(); return; }
     if (e.button !== 0) return;
     const which = this._handleAt(e);
     if (!which) return;
     e.stopPropagation(); e.preventDefault();
     this._down = null; // not a click
+    if (which.startsWith('fk:')) { this.select({ kind: 'fk', seg: which.slice(3) }); return; }
     if (this.selection) this.select(null);
     const m = this.poseHandles[which];
     const normal = new THREE.Vector3(); this.dirCam.getWorldDirection(normal);
@@ -251,15 +275,15 @@ export class Stage {
       this.orbit.enabled = orbitWas; this.dragging = false; this._handleDrag = null;
       this.canvas.style.cursor = '';
       this._placeHandles();
-      const pe = this.poseEdit; if (pe) this.cb.onPoseChange?.(pe.id, toCustom(pe.dirs, pe.ground, 'custom pose'));
+      const pe = this.poseEdit; if (pe) this.cb.onPoseChange?.(pe.id, toCustom(pe.dirs, pe.ground, 'custom pose', pe.twist));
     };
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
   }
   stopPoseEdit() {
-    if (this.selection?.kind === 'phandle') this.select(null);
+    if (this.selection?.kind === 'phandle' || this.selection?.kind === 'fk') this.select(null);
     if (this.poseEdit && this._viewBeforePose) { this.dirCam.position.copy(this._viewBeforePose.pos); this.orbit.target.copy(this._viewBeforePose.target); this.orbit.update(); }
     this._viewBeforePose = null;
-    this.poseGroup.clear(); this.poseHandles = null; this.poseEdit = null;
+    this.poseGroup.clear(); this.poseHandles = null; this.fkHandles = null; this.poseEdit = null;
   }
   _joint(which) {
     const rig = this.world.chars.get(this.poseEdit?.id)?.userData.rig; if (!rig) return null;
@@ -270,6 +294,59 @@ export class Stage {
     if (!this.poseHandles) return;
     this.world.chars.get(this.poseEdit.id)?.updateMatrixWorld(true);
     for (const [k, m] of Object.entries(this.poseHandles)) { if (k === except) continue; const p = this._joint(k); if (p) m.position.copy(p); }
+    const rig = this.world.chars.get(this.poseEdit.id)?.userData.rig;
+    for (const [seg, m] of Object.entries(this.fkHandles || {})) {
+      const [j, c] = SEG_JOINTS[seg]; if (!rig?.[j]) { m.visible = false; continue; }
+      const a = rig[j].getWorldPosition(new THREE.Vector3());
+      const b = rig[c] ? rig[c].getWorldPosition(new THREE.Vector3()) : a;
+      m.position.copy(a).lerp(b, seg === 'head' ? 0.5 : seg === 'spine' ? 0.45 : 0);
+    }
+  }
+  // ---- forward kinematics: line the gizmo up with the bone (Y along the bone, Z to the front), then turn it
+  _fkFrame(seg) {
+    const g = this.world.chars.get(this.poseEdit?.id); const rig = g?.userData.rig; if (!rig) return null;
+    const [j, c] = SEG_JOINTS[seg]; if (!rig[j] || !rig[c]) return null;
+    g.updateMatrixWorld(true);
+    const a = rig[j].getWorldPosition(new THREE.Vector3()), b = rig[c].getWorldPosition(new THREE.Vector3());
+    const y = b.clone().sub(a).normalize();
+    const rq = g.getWorldQuaternion(new THREE.Quaternion());
+    let z = new THREE.Vector3(0, 0, 1).applyQuaternion(rq); z.addScaledVector(y, -z.dot(y));
+    if (z.lengthSq() < 0.05) { z = new THREE.Vector3(0, 1, 0).applyQuaternion(rq); z.addScaledVector(y, -z.dot(y)); }
+    z.normalize();
+    const x = new THREE.Vector3().crossVectors(y, z);
+    return { at: this.fkHandles?.[seg]?.position.clone() || a, q: new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z)), J: rig[j], C: rig[c], g, rq };
+  }
+  _placeFkProxy() {
+    const s = this.selection; if (s?.kind !== 'fk') return;
+    const f = this._fkFrame(s.seg); if (!f) return;
+    this.fkProxy.position.copy(f.at); this.fkProxy.quaternion.copy(f.q); this.fkProxy.updateMatrixWorld(true);
+  }
+  _fkStart() {
+    const s = this.selection, pe = this.poseEdit; if (s?.kind !== 'fk' || !pe) { this._fk0 = null; return; }
+    const f = this._fkFrame(s.seg); if (!f) return;
+    this._fk0 = { seg: s.seg, q0: this.fkProxy.quaternion.clone(), Jq0: f.J.getWorldQuaternion(new THREE.Quaternion()), dirs: Object.fromEntries(Object.entries(pe.dirs).map(([k, v]) => [k, v.clone()])), twist: { ...pe.twist } };
+  }
+  _fkDrag() {
+    const pe = this.poseEdit, st = this._fk0; if (!pe || !st) return;
+    const g = this.world.chars.get(pe.id); const rig = g?.userData.rig; if (!rig) return;
+    const seg = st.seg;
+    const dq = this.fkProxy.quaternion.clone().multiply(st.q0.clone().invert()); // turn so far, in world space
+    const rq = g.getWorldQuaternion(new THREE.Quaternion());
+    const dqc = rq.clone().invert().multiply(dq).multiply(rq); // the same turn in the character's own space
+    for (const k of [seg, ...(SEG_CHILDREN[seg] || [])]) if (st.dirs[k]) pe.dirs[k] = st.dirs[k].clone().applyQuaternion(dqc);
+    // the bone's direction can't say how far it turned around itself (a head turning left); measure that and keep it as twist
+    const tw = { ...st.twist, [seg]: 0 };
+    setPose(g, { dirs: pe.dirs, ground: pe.ground, twist: tw });
+    const [j, c] = SEG_JOINTS[seg];
+    const q0 = rig[j].getWorldQuaternion(new THREE.Quaternion());
+    const delta = dq.clone().multiply(st.Jq0).multiply(q0.invert());
+    const axis = rig[c].getWorldPosition(new THREE.Vector3()).sub(rig[j].getWorldPosition(new THREE.Vector3())).normalize();
+    let ang = 2 * Math.atan2(delta.x * axis.x + delta.y * axis.y + delta.z * axis.z, delta.w);
+    if (ang > Math.PI) ang -= 2 * Math.PI; if (ang < -Math.PI) ang += 2 * Math.PI;
+    tw[seg] = +((ang * 180) / Math.PI).toFixed(1);
+    pe.twist = tw;
+    setPose(g, { dirs: pe.dirs, ground: pe.ground, twist: tw });
+    this._placeHandles();
   }
   _poseDrag(which) {
     const pe = this.poseEdit; if (!pe) return;
@@ -288,7 +365,7 @@ export class Stage {
       pe.dirs[(arm ? 'lowerArm' : 'lowerLeg') + side] = T.clone().sub(E).normalize();
     } else if (which === 'head') pe.dirs.head = T.clone().sub(L(rig.neck)).normalize();
     else if (which === 'chest') pe.dirs.spine = T.clone().sub(L(rig.spine)).normalize();
-    setPose(g, { dirs: pe.dirs, ground: pe.ground });
+    setPose(g, { dirs: pe.dirs, ground: pe.ground, twist: pe.twist });
     this._placeHandles(which);
   }
 
@@ -383,10 +460,78 @@ export class Stage {
   // ----- modes
   setMain(m) {
     this.main = m;
-    this.lensOrbit.enabled = m === 'camera';
+    this.lensOrbit.enabled = m === 'camera' && this.lockCam;
     this.orbit.enabled = m === 'director';
     this.tc.enabled = m === 'director';
     if (m === 'camera') { this.pause(); this.scrub = null; this._syncLensOrbit(); }
+  }
+  setLock(on) { this.lockCam = !!on; this.lensOrbit.enabled = this.main === 'camera' && this.lockCam; }
+  setFocus(id) { this.focusId = id || null; }
+  _inInset(e) {
+    const r = this.canvas.getBoundingClientRect(); const x = e.clientX - r.left, y = e.clientY - r.top; const ins = this._insetRect();
+    return x > ins.x && x < ins.x + ins.w && (this.h - y) > ins.y && (this.h - y) < ins.y + ins.h;
+  }
+  // leave the camera view for the free view, starting exactly where the camera is
+  _toFreeView() {
+    if (this.main !== 'camera') return;
+    const fwd = new THREE.Vector3(); this.shotCam.getWorldDirection(fwd);
+    const key = this.autoKey ? this._key('cur') : this._key(this.editKey);
+    const dist = key ? Math.max(1, new THREE.Vector3(...key.pos).distanceTo(new THREE.Vector3(...key.target))) : 4;
+    this.dirCam.position.copy(this.shotCam.position);
+    this.orbit.target.copy(this.shotCam.position).addScaledVector(fwd, dist);
+    this.dirCam.lookAt(this.orbit.target);
+    this._keepView = true;
+    this.setMain('director');
+    this.orbit.update();
+    this.cb.onMain?.('director');
+  }
+  // put the shot camera where you are looking from in the free view (Blender: camera to view)
+  cameraToView() {
+    const which = this.autoKey ? 'cur' : this.editKey; const key = this._key(which); if (!key) return;
+    key.pos = this.dirCam.position.toArray().map((n) => +n.toFixed(3));
+    key.target = this.orbit.target.toArray().map((n) => +n.toFixed(3));
+    this._updateGizmos(); this._syncLensOrbit(); this._commitCamera(which);
+  }
+  // F: frame what is selected (a person, a thing, a camera), or everyone in the shot
+  _focusObj() {
+    const s = this.selection;
+    if (s && (s.kind === 'phandle' || s.kind === 'fk')) return this.world.chars.get(this.poseEdit?.id);
+    if (s) return this._objFor(s);
+    if (this.poseEdit) return this.world.chars.get(this.poseEdit.id);
+    if (this.focusId) return this.world.chars.get(this.focusId) || this.world.props.get(this.focusId) || null;
+    return null;
+  }
+  frameSelected() {
+    if (!this.data) return;
+    const o = this._focusObj();
+    const box = new THREE.Box3();
+    const add = (obj) => { obj.updateMatrixWorld(true); obj.traverse((m) => { if (m.isMesh && m.visible && m.layers.test(this.shotCam.layers)) box.expandByObject(m, false); }); };
+    if (o) add(o); else for (const c of this.world.chars.values()) add(c);
+    if (box.isEmpty()) { if (o) box.setFromCenterAndSize(o.getWorldPosition(new THREE.Vector3()), new THREE.Vector3(0.6, 0.6, 0.6)); else return; }
+    const sph = box.getBoundingSphere(new THREE.Sphere()); const r = Math.max(0.25, sph.radius);
+    const fit = (vf, aspect) => r / Math.sin(Math.min(vf, 2 * Math.atan(Math.tan(vf / 2) * aspect)) / 2);
+    if (this.main === 'camera' && this.lockCam) {
+      const which = this.autoKey ? 'cur' : this.editKey; const key = this._key(which); if (!key) return;
+      const pos = new THREE.Vector3(...key.pos);
+      const dir = sph.center.clone().sub(pos); if (dir.lengthSq() < 1e-6) dir.set(0, 0, -1); dir.normalize();
+      this._tween = { cam: 'shot', which, k: 0, p0: pos, t0: new THREE.Vector3(...key.target), p1: sph.center.clone().addScaledVector(dir, -fit(vfov(key.lens), this.data.aspect) * 0.95), t1: sph.center.clone() };
+      return;
+    }
+    if (this.main === 'camera') this._toFreeView();
+    const dir = this.dirCam.position.clone().sub(this.orbit.target); if (dir.lengthSq() < 1e-6) dir.set(1, 1, 1); dir.normalize();
+    this._tween = { cam: 'dir', k: 0, p0: this.dirCam.position.clone(), t0: this.orbit.target.clone(), p1: sph.center.clone().addScaledVector(dir, fit(THREE.MathUtils.degToRad(this.dirCam.fov), this.w / Math.max(1, this.h)) * 0.95), t1: sph.center.clone() };
+  }
+  _stepTween(dt) {
+    const tw = this._tween; if (!tw) return;
+    tw.k = Math.min(1, tw.k + dt / 0.3); const e = 1 - (1 - tw.k) ** 3;
+    const pos = tw.p0.clone().lerp(tw.p1, e), tgt = tw.t0.clone().lerp(tw.t1, e);
+    if (tw.cam === 'dir') { this.dirCam.position.copy(pos); this.orbit.target.copy(tgt); this.dirCam.lookAt(tgt); }
+    else {
+      const key = this._key(tw.which); if (!key) { this._tween = null; return; }
+      key.pos = pos.toArray().map((n) => +n.toFixed(3)); key.target = tgt.toArray().map((n) => +n.toFixed(3));
+      this._updateGizmos(); this._syncLensOrbit();
+    }
+    if (tw.k >= 1) { this._tween = null; if (tw.cam === 'shot') this._commitCamera(tw.which); }
   }
   setEditKey(k) { this.editKey = k; this.scrub = null; if (this.main === 'camera') this._syncLensOrbit(); }
   setTool(t) { this.tool = t; if (this.selection) this._reattach(); }
@@ -411,8 +556,10 @@ export class Stage {
   }
 
   _fly(dt) {
-    const speed = (this.keys.has('shift') ? 6 : 2) * Math.min(dt, 0.1);
-    const fwd = new THREE.Vector3(); this.shotCam.getWorldDirection(fwd); fwd.y = 0; if (fwd.lengthSq() < 1e-6) return; fwd.normalize();
+    const shot = this.main === 'camera';
+    const cam = shot ? this.shotCam : this.dirCam, ctl = shot ? this.lensOrbit : this.orbit;
+    const speed = (this.keys.has('shift') ? 6 : 2) * (shot ? 1 : 1.5) * Math.min(dt, 0.1);
+    const fwd = new THREE.Vector3(); cam.getWorldDirection(fwd); fwd.y = 0; if (fwd.lengthSq() < 1e-6) return; fwd.normalize();
     const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
     const mv = new THREE.Vector3();
     if (this.keys.has('w')) mv.add(fwd); if (this.keys.has('s')) mv.sub(fwd);
@@ -420,9 +567,10 @@ export class Stage {
     if (this.keys.has('e')) mv.y += 1; if (this.keys.has('q')) mv.y -= 1;
     if (!mv.lengthSq()) return;
     mv.normalize().multiplyScalar(speed);
+    if (!shot) { cam.position.add(mv); ctl.target.add(mv); return; }
     this._syncLensOrbit();
-    this.shotCam.position.add(mv); this.lensOrbit.target.add(mv); this.lensOrbit.update();
-    this._lensDragged();
+    cam.position.add(mv); ctl.target.add(mv); ctl.update();
+    this._lensDragged(); this._flewShot = true;
   }
 
   // ----- selection & dragging
@@ -436,6 +584,7 @@ export class Stage {
     if (sel.kind === 'cam') return this.camGizmo[sel.which];
     if (sel.kind === 'light') return this.world.lights.get(sel.id);
     if (sel.kind === 'phandle') return this.poseHandles?.[sel.which];
+    if (sel.kind === 'fk') return this.fkProxy;
     if (sel.kind === 'tgt') return this.tgtGizmo[sel.which];
     if (sel.kind === 'character') return this.world.chars.get(sel.id);
     if (sel.kind === 'prop') return this.world.props.get(sel.id);
@@ -444,6 +593,12 @@ export class Stage {
   _reattach() {
     const obj = this._objFor(this.selection);
     if (!obj) { this.tc.detach(); return; }
+    if (this.selection.kind === 'fk') {
+      this._placeFkProxy(); this.tc.attach(obj);
+      this.tc.setMode('rotate'); this.tc.setSpace('local'); this.tc.showX = this.tc.showY = this.tc.showZ = true;
+      return;
+    }
+    this.tc.setSpace('world');
     this.tc.attach(obj);
     const rot = this.tool === 'rotate' && (this.selection.kind === 'character' || this.selection.kind === 'prop');
     this.tc.setMode(rot ? 'rotate' : 'translate');
@@ -460,7 +615,17 @@ export class Stage {
     // click on inset swaps views
     const ins = this._insetRect();
     if (x > ins.x && x < ins.x + ins.w && (this.h - y) > ins.y && (this.h - y) < ins.y + ins.h) { this.cb.onSwap?.(); return; }
-    if (this.main !== 'director') return;
+    if (this.main !== 'director') {
+      // in the camera view a click picks a person or thing (so F can frame them)
+      const fr = this._fit({ x: 0, y: 0, w: this.w, h: this.h }, this.data.aspect);
+      const ray = new THREE.Raycaster();
+      ray.setFromCamera(new THREE.Vector2(((x - fr.x) / fr.w) * 2 - 1, (((this.h - y) - fr.y) / fr.h) * 2 - 1), this.shotCam);
+      for (const h of ray.intersectObjects([...this.world.chars.values(), ...this.world.props.values()], true)) {
+        let o = h.object; while (o && !o.userData?.kind) o = o.parent;
+        if (o && (o.userData.kind === 'character' || o.userData.kind === 'prop')) { this.select({ kind: o.userData.kind, id: o.userData.id }); return; }
+      }
+      this.select(null); return;
+    }
     const ray = new THREE.Raycaster();
     ray.layers.enableAll();
     ray.setFromCamera(new THREE.Vector2((x / this.w) * 2 - 1, -(y / this.h) * 2 + 1), this.dirCam);
@@ -484,6 +649,7 @@ export class Stage {
     const obj = this._objFor(s);
     const r3 = (v) => v.toArray().map((n) => +n.toFixed(3));
     if (s.kind === 'phandle') { this._poseDrag(s.which); return; }
+    if (s.kind === 'fk') { this._fkDrag(); return; }
     if (s.kind === 'light') {
       const L = (this.data.layout.lighting?.lights || []).find((l) => l.id === s.id);
       if (L) { Object.assign(L, { x: +obj.position.x.toFixed(3), y: +obj.position.y.toFixed(3), z: +obj.position.z.toFixed(3) }); placeLight(obj, L); }
@@ -509,7 +675,7 @@ export class Stage {
   }
   _commitSelection() {
     const s = this.selection; if (!s) return;
-    if (s.kind === 'phandle') { const pe = this.poseEdit; if (pe) this.cb.onPoseChange?.(pe.id, toCustom(pe.dirs, pe.ground, 'custom pose')); return; }
+    if (s.kind === 'phandle' || s.kind === 'fk') { const pe = this.poseEdit; if (pe) this.cb.onPoseChange?.(pe.id, toCustom(pe.dirs, pe.ground, 'custom pose', pe.twist)); this._fk0 = null; if (s.kind === 'fk') this._placeFkProxy(); return; }
     if (s.kind === 'cam' || s.kind === 'tgt') this._commitCamera(s.which);
     else if (s.kind === 'light') this.cb.onLightsChange?.(structuredClone(this.data.layout.lighting.lights));
     else if (s.kind === 'character' && (this.autoKey || this.data.shot.anim?.[s.id]?.length)) {
@@ -564,7 +730,9 @@ export class Stage {
       if (this.t >= 1) { if (this.loop) this.t = 0; else { this.t = 1; this.playing = false; this.cb.onEnded?.(); } }
       this.cb.onTime?.(this.t);
     }
-    if (this.keys.size && this.main === 'camera' && !this.playing) this._fly(dt);
+    if (this.keys.size && (this.main === 'director' || !this.playing)) this._fly(dt);
+    this._stepTween(dt);
+    if (this.fkHandles) for (const m of Object.values(this.fkHandles)) m.quaternion.copy(this.dirCam.quaternion);
     let key;
     if (this.autoKey && !this.playing) key = this._key('cur');
     else if (this.playing || this.scrub !== null) key = sampleCamera(cam, this.t);

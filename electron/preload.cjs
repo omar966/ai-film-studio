@@ -4,6 +4,7 @@ contextBridge.exposeInMainWorld('api', {
   isDesktop: true,
   pathForFile: (f) => { try { return webUtils.getPathForFile(f); } catch (_) { return null; } },
   platform: process.platform,
+  setFullScreen: (on) => ipcRenderer.invoke('win:fullscreen', !!on),
   // 3D model library
   listModels: () => ipcRenderer.invoke('models:list'),
   readModel: (id) => ipcRenderer.invoke('models:read', id),

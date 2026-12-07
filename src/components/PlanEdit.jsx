@@ -157,7 +157,7 @@ export function PlanEdit({ layout, moves = {}, camera, characters, set, aspect =
             <circle cx={X(m.x)} cy={Z(m.z)} r={R} fill="#0b0e15" stroke={col} strokeWidth="2" strokeDasharray="3 2" style={{ cursor: 'grab' }} onPointerDown={(e) => start(e, id, 'end')} />
             <line x1={X(m.x)} y1={Z(m.z)} x2={X(m.x) + Math.sin(rot) * R * 2.1} y2={Z(m.z) + Math.cos(rot) * R * 2.1} stroke={col} strokeWidth="2" opacity="0.8" />
             <circle cx={X(m.x) + Math.sin(rot) * R * 2.1} cy={Z(m.z) + Math.cos(rot) * R * 2.1} r="4.5" fill={col} style={{ cursor: 'crosshair' }} onPointerDown={(e) => start(e, id, 'endturn')} />
-            <text x={X(m.x)} y={Z(m.z) + R + 11} textAnchor="middle" fontSize="9" fill={col}>{m.pose && m.pose !== 'stand' ? m.pose : 'end'}</text>
+            <text x={X(m.x)} y={Z(m.z) + R + 11} textAnchor="middle" fontSize="9" fill={col}>{m.pose && m.pose !== 'stand' ? (typeof m.pose === 'string' ? m.pose : m.pose.label || 'pose') : 'end'}</text>
           </g>
         );
       })}

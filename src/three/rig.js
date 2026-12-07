@@ -106,9 +106,31 @@ export const dirsOf = (pose) => {
   return poseById(pose).dirs;
 };
 export const SEGMENTS = ['spine', 'head', 'upperArmL', 'lowerArmL', 'upperArmR', 'lowerArmR', 'upperLegL', 'lowerLegL', 'upperLegR', 'lowerLegR'];
-export const toCustom = (dirs, ground = 'stand', label = 'custom pose') => ({ custom: Object.fromEntries(SEGS.filter((k) => dirs[k]).map((k) => [k, [+dirs[k].x.toFixed(3), +dirs[k].y.toFixed(3), +dirs[k].z.toFixed(3)]])), ground, label });
+// twist: optional turn of a segment around its own length, in degrees (head: + = turn to their own left, - = right)
+export const toCustom = (dirs, ground = 'stand', label = 'custom pose', twist = null) => {
+  const out = { custom: Object.fromEntries(SEGS.filter((k) => dirs[k]).map((k) => [k, [+dirs[k].x.toFixed(3), +dirs[k].y.toFixed(3), +dirs[k].z.toFixed(3)]])), ground, label };
+  const tw = cleanTwist(twist); if (tw) out.twist = tw;
+  return out;
+};
+export function cleanTwist(twist) {
+  if (!twist || typeof twist !== 'object') return null;
+  const out = {};
+  for (const k of SEGS) { let v = Number(twist[k]); if (!Number.isFinite(v)) continue; v = ((((v + 180) % 360) + 360) % 360) - 180; if (Math.abs(v) >= 0.5) out[k] = Math.round(v); }
+  return Object.keys(out).length ? out : null;
+}
+export const twistOf = (pose) => (pose && typeof pose === 'object' && pose.twist) || null;
+export function blendTwist(a, b, f) {
+  if (!a && !b) return null;
+  const out = {};
+  for (const k of SEGS) { const x = a?.[k] || 0, y = b?.[k] || 0; if (x || y) out[k] = x + (y - x) * f; }
+  return out;
+}
+// the joint that turns each segment, and the joint at its far end
+export const SEG_JOINTS = { spine: ['spine', 'neck'], head: ['neck', 'headTop'], upperArmL: ['upperArmL', 'lowerArmL'], lowerArmL: ['lowerArmL', 'handL'], upperArmR: ['upperArmR', 'lowerArmR'], lowerArmR: ['lowerArmR', 'handR'], upperLegL: ['upperLegL', 'lowerLegL'], lowerLegL: ['lowerLegL', 'footL'], upperLegR: ['upperLegR', 'lowerLegR'], lowerLegR: ['lowerLegR', 'footR'] };
+// segments that move along when a segment is turned (forward kinematics)
+export const SEG_CHILDREN = { spine: ['head', 'upperArmL', 'lowerArmL', 'upperArmR', 'lowerArmR'], upperArmL: ['lowerArmL'], upperArmR: ['lowerArmR'], upperLegL: ['lowerLegL'], upperLegR: ['lowerLegR'] };
 export const poseLabel = (pose) => (pose && typeof pose === 'object' ? pose.label || (pose.ground ? poseById(pose.ground).phrase : 'posed') : poseById(pose).phrase);
-export const mirrorPose = (pose) => toCustom(mirrorDirs(dirsOf(pose)), pose?.ground || (typeof pose === 'string' ? pose : 'stand'), `${poseLabel(pose)} (mirrored)`);
+export const mirrorPose = (pose) => toCustom(mirrorDirs(dirsOf(pose)), pose?.ground || (typeof pose === 'string' ? pose : 'stand'), `${poseLabel(pose)} (mirrored)`, twistOf(pose) && Object.fromEntries(Object.entries(twistOf(pose)).map(([k, v]) => [swapLR(k), -v])));
 
 // Two-bone IK: shoulder/hip S, target T, bone lengths a, b, pole hint -> elbow/knee position
 export function twoBone(S, T, a, b, pole) {
@@ -231,7 +253,7 @@ const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _q = new THREE.Quatern
 
 // Pose a model in place. `charRoot` defines character space (faces +Z). Grounds the figure afterwards.
 export function applyPose(charRoot, body, rig, poseId) {
-  const pose = poseId && typeof poseId === 'object' ? { dirs: poseId.dirs || poseId } : poseById(poseId);
+  const pose = poseId && typeof poseId === 'object' ? { dirs: poseId.dirs || poseId, twist: poseId.dirs ? poseId.twist : null } : poseById(poseId);
   if (typeof poseId === 'object') poseId = poseId.ground || 'stand';
   rig._rest = rig._rest || Object.fromEntries(Object.entries(rig).filter(([k, o]) => o && o.isObject3D).map(([k, o]) => [k, o.quaternion.clone()]));
   for (const [k, q] of Object.entries(rig._rest)) rig[k].quaternion.copy(q);
@@ -253,6 +275,8 @@ export function applyPose(charRoot, body, rig, poseId) {
     J.getWorldQuaternion(_wq);
     _wq.premultiply(_q);
     J.parent.getWorldQuaternion(_pq);
+    const tw = pose.twist?.[seg];
+    if (tw) _wq.premultiply(_q.setFromAxisAngle(target, (tw * Math.PI) / 180));
     J.quaternion.copy(_pq.invert().multiply(_wq));
     J.updateMatrixWorld(true);
   }

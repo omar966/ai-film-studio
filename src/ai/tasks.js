@@ -7,7 +7,8 @@ import { ENV_PRESETS, LIGHT_SETUPS, buildSetup, heightsOf, locationSet } from '.
 import { describeTerrain, TERRAIN_FEATURES, GROUNDS } from '../three/terrain.js';
 import { TOOL_DOCS, sceneState, applyTools } from './sceneTools.js';
 import { PROP_TYPES } from '../film/vocab.js';
-import { BODY_TYPES, SEGMENTS, dirsOf, toCustom, poseLabel } from '../three/rig.js';
+import { BODY_TYPES, SEGMENTS, dirsOf, toCustom, poseLabel, cleanTwist, twistOf } from '../three/rig.js';
+import { HAND_PROPS } from '../three/handProps.js';
 import { renderFrame } from '../three/thumbs.js';
 import { characterModel } from '../three/world.js';
 import { computeCamera as camFor } from '../film/camera.js';
@@ -757,6 +758,7 @@ const poseJSON = (pose) => { const d = dirsOf(pose); return Object.fromEntries(S
 const POSE_RULES = () => `POSE FORMAT: limb DIRECTIONS (unit vectors) in the character's own body space: x = the character's own LEFT, y = up, z = forward (the way the character faces).
 Segments: spine (hips to neck), head (neck to top of head), upperArmL/upperArmR (shoulder to elbow), lowerArmL/lowerArmR (elbow to wrist), upperLegL/upperLegR (hip to knee), lowerLegL/lowerLegR (knee to ankle). L = the character's own left side.
 Feet are put on the ground automatically, so a kneeling or sitting pose just needs the leg directions.
+Optional "twist": degrees a segment turns around its own length. Use it for the head turning: {"head": 40} = looks to their own left, {"head": -40} = to their own right. "spine": 25 twists the chest to their own left. Tilt the head up/down/sideways with the head direction instead.
 Examples: standing ${JSON.stringify(poseJSON('stand'))}
 sitting on a chair ${JSON.stringify(poseJSON('sit'))}
 pointing with the right arm ${JSON.stringify(poseJSON('point'))}
@@ -796,6 +798,42 @@ Return ONLY JSON: {"label": "3-6 word description of the pose", "ground": "stand
   const r = await runAI(prompt, { title: `${mode === 'enhance' ? 'Enhance' : 'Make'} pose: ${ch.name}`, json: true, images });
   const ground = POSES.some((x) => x.id === r.ground) ? r.ground : typeof cur === 'string' ? cur : 'stand';
   return { custom: validDirs(r.dirs, cur), ground, label: String(r.label || note || 'custom pose').slice(0, 60) };
+}
+
+// Pose or animate someone from a plain description, for the shot being planned. Returns { pose, end?, hold? }:
+// end = { pose, forward, left, turn, gait } (metres in their own forward/left, turn in degrees to their own left)
+export async function aiPoseFromWords(shot, charId, cur, text, { animate = false } = {}) {
+  const p = getProject();
+  const ch = p.bible.characters.find((c) => c.id === charId);
+  const images = canSee() ? [{ dataUrl: poseImage(p, charId, cur || 'stand'), label: `${ch.name}'s current pose (three-quarter view, the character faces the viewer's left)` }] : [];
+  const poseShape = '{"label": "3-6 words", "ground": "stand", "dirs": {"spine": [x, y, z], "head": [...], "upperArmL": [...], "lowerArmL": [...], "upperArmR": [...], "lowerArmR": [...], "upperLegL": [...], "lowerLegL": [...], "upperLegR": [...], "lowerLegR": [...]}, "twist": {"head": 0}}';
+  const prompt = `You are an animator posing a 3D mannequin for a film previsualisation.
+The director says about ${ch.name}: "${text}"
+${animate ? `This describes an ACTION during the shot (${shot.duration || 5} seconds): give the pose they START in and the pose they END in, and how far they move.` : `Give the pose that matches. If it fixes the current pose ("lower the left arm", "look at the camera"), keep everything else the same.`}
+MOMENT: ${shot.action || '-'}
+CURRENT POSE: ${JSON.stringify({ dirs: poseJSON(cur || 'stand'), twist: twistOf(cur) || {} })}
+
+${POSE_RULES()}
+Make it natural: weight on one leg, relaxed elbows and knees, a little asymmetry.
+Things they can hold in a hand: ${HAND_PROPS.map((h) => h.id).join(', ')}. Only if the description mentions holding one, add "hold": {"R": "phone"} (R = their right hand, L = left).
+
+Return ONLY JSON: ${animate ? `{"start": ${poseShape}, "end": ${poseShape.slice(0, -1)}, "forward": 0, "left": 0, "turn": 0, "gait": "none"}, "hold": {}}
+end.forward / end.left: metres they travel (own forward and own left; negative = backwards / to their right), end.turn: degrees they turn to their own left (negative = right), end.gait: "walk", "run" or "none" (they stay in place).` : `${poseShape.slice(0, -1)}, "hold": {}}`}`;
+  const r = await runAI(prompt, { title: `${animate ? 'Animate' : 'Pose'}: ${ch.name}`, json: true, images });
+  const mk = (x, fb) => {
+    if (!x || typeof x !== 'object') return null;
+    const ground = POSES.some((q) => q.id === x.ground) ? x.ground : typeof fb === 'string' ? fb : 'stand';
+    const out = { custom: validDirs(x.dirs, fb), ground, label: String(x.label || text).slice(0, 60) };
+    const tw = cleanTwist(x.twist); if (tw) out.twist = tw;
+    return out;
+  };
+  const hold = {};
+  for (const side of ['R', 'L']) { const id = String(r.hold?.[side] || '').toLowerCase(); if (HAND_PROPS.some((h) => h.id === id)) hold[side] = { item: id }; }
+  if (!animate) return { pose: mk(r, cur || 'stand') || cur, hold };
+  const start = mk(r.start, cur || 'stand') || cur;
+  const e = r.end || {};
+  const num = (v, lo, hi) => Math.max(lo, Math.min(hi, Number(v) || 0));
+  return { pose: start, hold, end: { pose: mk(e, start) || start, forward: num(e.forward, -15, 15), left: num(e.left, -15, 15), turn: num(e.turn, -180, 180), gait: ['walk', 'run'].includes(e.gait) ? e.gait : 'none' } };
 }
 
 export async function aiInbetweens(shotId, charId, { note = '' } = {}) {
