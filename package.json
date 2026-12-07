@@ -1,7 +1,7 @@
 {
   "name": "ai-film-studio",
   "productName": "AI Film Studio",
-  "version": "0.8.6",
+  "version": "0.8.7",
   "description": "Script to shot list to 3D previz to AI video prompts.",
   "main": "electron/main.cjs",
   "type": "module",
@@ -67,6 +67,7 @@
     ]
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "1.2.3",
     "cross-spawn": "^7.0.6",
     "electron-updater": "^6.8.11",
     "fflate": "^0.8.3",

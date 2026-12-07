@@ -62,6 +62,11 @@ Composition goes into the prompt: the app projects your 3D blocking through the 
 - **Frame the camera yourself, like in Blender:** the **Live camera** view puts the shot camera in the 3D set. **Camera view** looks through the shot camera; **Free view** looks around the set without touching the shot. The **lock** button works like Blender's *lock camera to view*: locked (**Camera follows view**), dragging, scrolling and **W A S D / Q E** in the camera view move the shot camera (Shift for faster); unlocked (**Camera stays**), any move there takes you to the free view and the shot stays as it is. **Camera to view** puts the shot camera where you are looking from in the free view. **F** (or **Frame**) frames what is selected (click a person in either view), or everyone in the shot: in the free view it moves your view, in the locked camera view it aims and moves the camera. Switch between the **Start** and **End** of a camera move; in the free view you can also drag the green (start) or red (end) camera gizmo. **Play** runs the shot, and with **Loop** on it repeats. **Full screen** fills the whole window with the live camera and its controls (Esc to leave). On the floor plan you can also drag the camera and its aim dot, with sliders for camera height and aim height. **Auto** goes back to automatic framing, and so does picking a size or angle; picking a **camera move** keeps your camera and plays the move from there. **Length** sets how long the shot lasts.
 - **Work on a character right there:** click someone on the plan or in the 3D view. **Pose by hand** zooms in: drag the coloured balls on hands, feet, head and chest (elbows and knees bend by themselves), or click a **white ring** on a joint to turn just that joint with rotate rings (turn the head left and right, twist the chest, swing an arm or a leg). **Say it:** type a pose ("arms crossed, looking at the floor", or a fix like "lower the left arm") and press **Pose**, or an action ("walks to the door and turns back") and press **Animate** to get a start pose, an end pose and the walk between. Quick fixes: **Look at camera**, **Mirror**, **Face forward**. **Holds** puts a phone, cup, bottle, glass, pistol, knife, sword, flashlight, book, letter, bag, staff, umbrella or flowers in either hand, with Turn, Tilt, Roll and Size. **Animate: walk** makes them walk during the shot; **Size** scales them in this shot.
 - **Your own props:** under the floor plan, **Props → + Add a prop → Upload a 3D model from this computer** brings in a GLB, glTF, FBX or OBJ file and puts it next to where the camera looks. It is saved in your 3D model library (**My 3D models**) so you can use it again in any shot. Click it (in the list or in the free view) for **Size** (its largest side in metres), **Turn** and delete, and drag it in the free view to move it. Simple blocks (table, chair, car...) are in the same list. The **Holds** list for a character also takes your own 3D models (or a new upload), with Turn, Tilt, Roll and Size.
+- **Studio layout** (the default; the button at the top switches to the classic long page): the live camera is big and stays on screen with **Add shot** right under it, and the side panel has two tabs, **Blocking** (plan, people, poses, props) and **Shot** (size, angle, camera move, lens, length, who the shot is about), each scrolling on its own.
+- **Pose keys on a timeline:** drag the **Time** bar under the live camera to any moment of the shot, then pose (chips, Pose by hand, Say it, quick fixes): the pose becomes a **key** at that moment (a yellow mark on the Time bar) and the character moves smoothly from key to key. Click a key chip to jump to it, × to remove it. At 0 s you set the starting pose.
+- **Act it out:** under the character, **Webcam** gives a 3-second countdown and then records you for 3 to 20 seconds; **Use a video** takes a clip of someone acting (from a phone is fine). Body tracking runs on your computer (nothing is uploaded) and turns the movement into pose keys: arms, legs, chest and head turn, sitting or standing. Longer than the shot, it is squeezed in; shorter, it plays at real speed and holds the last pose. Stand back so the camera sees you down to the hips (whole body for the legs).
+- **Reuse:** **Save pose** keeps a pose in **My poses** for anyone in any shot; **Same as last shot** copies the pose and what they hold from the end of the previous shot (continuity).
+- **Paint it:** with an image engine set up (Settings → Generation), **Paint it** on the live camera renders this exact framing as a finished still in your film's look; **Back to 3D** returns to the previz. The painted frame is kept with the shot.
 - **Place people on the plan** and drag the white dot to turn them. Switch the plan to **Moves** and drag someone to where they go during the shot: they walk (or run) there, and the shot shows a start and an end frame. Bring characters into the shot or take them out, and pick a pose (a chair appears when someone sits where there is none).
 - **Pick the shot:** size and angle (including over the shoulder) from rendered thumbnails of this very shot, the camera move from animated diagrams, then lens and length. Two big frames show the start and the end of the shot, and you can scrub through any move.
 - **Add shot, next moment** moves on; **Add, another angle** covers the same moment again; **Add and fine-tune in 3D** opens the 3D editor.
@@ -155,7 +160,17 @@ AI engines that can look at images: Claude Code, Codex (ChatGPT) and Gemini CLI.
 
 Keys for Gemini, OpenAI, BytePlus ModelArk and ElevenLabs go in **Settings → Generation** (stored encrypted). Model ids and endpoints there are editable.
 
+## Prepare my film
+
+On the **Script** page, **Prepare my film** has the AI draft everything in one go: the story bible (characters, costumes, locations), a set for every location, then blocking and shots for every moment of every scene. You start from a complete first version and change only what you want. It runs in the background (see the jobs panel) and keeps any shots you already made.
+
+## A photo as the location
+
+In the set editor (**Backdrop**), **The photo itself, lined up with its camera** (or **Use the photo as the set**) puts your location photo behind the 3D characters, lined up with the camera the photo was taken from, with the characters' shadows falling on it. It looks exact from that angle and close to it. Tick **Also show the built set pieces** to check that they line up.
+
 ## Shortcuts
+**Directing:** `Ctrl+Enter` add the shot and go to the next moment · `Ctrl+Shift+Enter` add it and do another angle · `[` / `]` previous / next moment · `1` to `9` shot size (EWS to insert) · `Ctrl+Z` / `Ctrl+Shift+Z` undo / redo inside the shot you are building · in the live camera: `F` frame the selection, `W A S D` / `Q E` fly (Shift = faster), `Space` play, `Esc` leave full screen.
+
 `Ctrl+S` save · `Ctrl+Z` / `Ctrl+Y` undo / redo · in the 3D editor: `Space` play, `G` move, `R` rotate, `C` swap views, `Alt+←/→` previous / next shot, `Del` delete prop, `Esc` close.
 
 Projects save as `.afilm` files. Everything is also autosaved and restored the next time you open the app.
@@ -167,11 +182,13 @@ platforms/seedance.json  built-in Seedance profile
 src/script/              PDF / Fountain / FDX / paste parsing
 src/film/                film vocabulary, camera math, breakdown and shot logic
                          (beats.js: script moments, setup.js: per-shot setups, plan.js: building planned shots)
-src/three/               3D world, interactive stage, thumbnail renderer, mannequins, terrain
+src/three/               3D world, interactive stage, thumbnail renderer, mannequins, terrain,
+                         hand-held props (handProps.js), body tracking from video (capture.js)
 src/ai/                  engine registry, runner, AI tasks and prompts, Sketchfab
 src/export/              platform prompt builder
 src/views/               the screens (DirectorView.jsx: directing shot by shot)
 public/mannequins/       the default rigged bodies (.glb)
+public/mediapipe/        MediaPipe pose tracker (runs on your computer) for Act it out
 tools/build_mannequins.py  rebuilds them from MakeHuman's CC0 data
 ```
 

@@ -381,6 +381,32 @@ Return ONLY the complete JSON profile, with "updatedAt" set to today's date.`;
 const stripMeta = (p) => { const { _source, _builtin, ...rest } = p; return rest; };
 
 // Run a list of async tasks one after another, reporting errors without stopping.
+// Prepare my film: the story bible, then a first-draft shot plan for every scene (sets are built on the way),
+// in the background with a progress line in the status bar. The director then refines shot by shot.
+export async function prepareFilm() {
+  const st = useStore.getState();
+  if (st.preparing) return 0;
+  const id = `job_prep_${Date.now()}`;
+  useStore.setState({ preparing: true });
+  st.addJob({ id, title: 'Preparing your film', provider: 'AI', status: 'running', started: Date.now() });
+  const step = (t) => useStore.getState().patchJob(id, { title: `Preparing your film: ${t}` });
+  const before = getProject().shots.length;
+  try {
+    const p0 = getProject();
+    if (!p0.bible.characters.length || !p0.bible.locations.length) { step('reading the story'); await aiBible(); }
+    const scenes = getProject().scenes;
+    for (const [k, sc] of scenes.entries()) {
+      step(`scene ${k + 1} of ${scenes.length} (sets, blocking and shots)`);
+      try { await aiDirectRemaining(sc.id); } catch (e) { if (/not installed|No AI engine|Cancelled|usage limit|log in/i.test(e.message)) throw e; useStore.getState().toast(`Scene ${sc.number}: ${e.message}`, 'error'); }
+    }
+    useStore.getState().removeJob(id);
+    return getProject().shots.length - before;
+  } catch (e) {
+    useStore.getState().patchJob(id, { status: 'error', error: e.message }); setTimeout(() => useStore.getState().removeJob(id), 9000);
+    throw e;
+  } finally { useStore.setState({ preparing: false }); }
+}
+
 export async function runSequential(tasks, onError) {
   for (const t of tasks) {
     try { await t(); } catch (e) { onError?.(e); if (/not installed|No AI engine|Cancelled/.test(e.message)) break; }

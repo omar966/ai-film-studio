@@ -67,7 +67,7 @@ function withPose(state, a, b, f, dist, duration, moving, tSec = 0) {
   let dirsA = gait(pa) ? gaitDirs(pa, (dist / stride(pa)) * Math.PI) : dirsOf(pa);
   if (pa === pb) return { ...state, pose: gait(pa) ? { dirs: dirsA, ground: pa } : pa };
   // hold the first pose, then blend into the next during the last 35% of the segment
-  const bf = f < 0.65 ? 0 : ease((f - 0.65) / 0.35);
+  const bf = b.smooth === 'linear' ? f : b.smooth ? ease(f) : f < 0.65 ? 0 : ease((f - 0.65) / 0.35); // keyed poses ease all the way; planned ones hold, then change
   if (bf <= 0) return { ...state, pose: gait(pa) ? { dirs: dirsA, ground: pa } : pa };
   if (bf >= 1) return { ...state, pose: pb };
   return { ...state, pose: { dirs: blendDirs(dirsA, dirsOf(pb), bf), ground: bf > 0.5 ? (pb?.ground || pb) : (pa?.ground || pa), twist: blendTwist(twistOf(pa), twistOf(pb), bf) } };

@@ -99,7 +99,7 @@ export function PlanEdit({ layout, moves = {}, camera, characters, set, aspect =
     const aimIn = tx > 4 && tx < W - 4 && ty > 4 && ty < H - 4;
     return (
       <g>
-        {onCamera && aimIn && <line x1={x} y1={y} x2={tx} y2={ty} stroke={color} strokeOpacity="0.5" strokeDasharray="2 3" />}
+        {onCamera && aimIn && <line x1={x} y1={y} x2={tx} y2={ty} stroke={color} strokeOpacity="0.5" strokeDasharray="2 3" style={{ pointerEvents: 'none' }} />}
         <g transform={`translate(${x} ${y}) rotate(${a})`} style={onCamera ? { cursor: 'grab' } : undefined} onPointerDown={onCamera ? (e) => startCam(e, which, 'pos') : undefined}>
           {onCamera && <circle r="13" fill="transparent" />}
           <rect x="-7" y="-5" width="10" height="10" rx="2" fill={color} /><path d="M3,-3 L9,-6 L9,6 L3,3z" fill={color} />

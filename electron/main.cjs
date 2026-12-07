@@ -336,7 +336,7 @@ ipcMain.handle('win:fullscreen', (_e, on) => { if (win && !win.isDestroyed()) wi
 ipcMain.handle('models:list', () => readModelIndex());
 // Files that ship with the app (default mannequins)
 ipcMain.handle('asset:read', (_e, rel) => {
-  if (!/^mannequins\/[\w-]+\.glb$/.test(String(rel))) return null;
+  if (!/^mannequins\/[\w-]+\.glb$/.test(String(rel)) && !/^mediapipe\/[\w-]+\.(js|wasm|task)$/.test(String(rel))) return null;
   const p = path.join(__dirname, '..', 'dist', rel);
   try { return fs.readFileSync(p); } catch (_) { return null; }
 });

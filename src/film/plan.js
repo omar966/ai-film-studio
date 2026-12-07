@@ -9,7 +9,7 @@
 import { normalizeShot, renumberShots, findCharacter } from './breakdown.js';
 import { computeCamera, cameraMoveFrom } from './camera.js';
 import { aspectValue } from './vocab.js';
-import { framingLayout } from './anim.js';
+import { framingLayout, sampleCharacter } from './anim.js';
 import { shotLayout, endState, previousShot } from './setup.js';
 import { heightsOf, withGround, locationSet } from '../three/lighting.js';
 import { POSES } from '../three/rig.js';
@@ -96,6 +96,22 @@ export function buildShot(project, scene, plan, prev = null) {
   for (const [id, mv] of Object.entries(plan.moves || {})) {
     const st = L.characters?.[id];
     if (st && mv && isFinite(mv.x) && isFinite(mv.z)) anim[id] = moveKeys(st, mv, shot.duration);
+  }
+  // pose keys set by the director at moments of the shot (pose at the playhead): layered on the walk, if any
+  for (const [id, ks] of Object.entries(plan.keys || {})) {
+    const st = L.characters?.[id]; if (!st || !ks?.length) continue;
+    const base = anim[id] || [{ t: 0, x: st.x, z: st.z, rot: st.rot || 0, pose: st.pose || 'stand' }, { t: 1, x: st.x, z: st.z, rot: st.rot || 0, pose: st.pose || 'stand' }];
+    let out = base.map((k) => ({ ...k }));
+    for (const k of ks) {
+      const at = sampleCharacter(st, base, k.t, shot.duration);
+      out = out.filter((o) => o.key || Math.abs(o.t - k.t) > 0.02); // replaces a planned key at about the same moment, never another pose key
+      out.push({ t: k.t, x: at.x, z: at.z, rot: at.rot, pose: k.pose, smooth: k.linear ? 'linear' : true, key: true }); // acted (captured) keys move evenly
+    }
+    out.sort((a, b) => a.t - b.t);
+    const last = ks.reduce((m, k) => (k.t > m.t ? k : m), ks[0]);
+    if (!anim[id]) for (const o of out) if (o.t > last.t + 0.02) o.pose = last.pose; // standing still: hold the last keyed pose to the end
+    for (const o of out) { if (o.t > 0.02 && !o.smooth) o.smooth = true; delete o.key; }
+    anim[id] = out;
   }
   if (Object.keys(anim).length) shot.anim = anim;
   // subjects must be in the shot

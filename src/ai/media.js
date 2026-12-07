@@ -43,6 +43,12 @@ async function genImages(prompt, refs, aspect, n, title) {
 export async function generateStills(shotId, { n = 2, note = '' } = {}) {
   const p = getProject();
   const shot = p.shots.find((s) => s.id === shotId);
+  const kept = await paintFrames(p, shot, { n, note });
+  update((d) => { const s = d.shots.find((x) => x.id === shotId); s.stills = [...(s.stills || []), ...kept]; if (!s.selectedStill) s.selectedStill = kept[0]?.id; });
+  return kept.length;
+}
+// Paint the first frame of a shot (also one that is still being planned) from its 3D previz and the references
+export async function paintFrames(p, shot, { n = 1, note = '' } = {}) {
   const pf = useStore.getState().platforms.find((x) => x.id === p.platformId);
   const item = buildShotItem(p, shot, pf);
   const previz = renderFrame(shotFrameArgs(p, shot, 'start', 1024));
@@ -56,11 +62,16 @@ Replace the mannequins with the real characters from the references (same faces,
 SHOT: ${item.text.replace(/@Image\d+/g, '').replace(/References:[^\n]*\n?/, '')}
 LOOK: ${look.prompt}${tex ? `, ${tex.prompt}` : ''}.
 ${note ? `DIRECTOR NOTE: ${note}\n` : ''}No text, no captions, no borders, no split panels.`;
-  const out = await genImages(prompt, refs, platformAspect(p.direction.aspect, ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9']), n, `Stills for shot ${shot.number}`);
+  const out = await genImages(prompt, refs, platformAspect(p.direction.aspect, ['16:9', '9:16', '1:1', '4:3', '3:4', '21:9']), n, `Painting shot ${shot.number || '(new)'}`);
   const kept = [];
-  for (const [i, o] of out.entries()) kept.push(await keepImage(o.dataUrl, `shot ${shot.number} still ${i + 1}`));
-  update((d) => { const s = d.shots.find((x) => x.id === shotId); s.stills = [...(s.stills || []), ...kept]; if (!s.selectedStill) s.selectedStill = kept[0]?.id; });
-  return kept.length;
+  for (const [i, o] of out.entries()) kept.push(await keepImage(o.dataUrl, `shot ${shot.number || 'new'} still ${i + 1}`));
+  return kept;
+}
+// Is there a key for the image model? (painting frames needs one)
+export async function imageReady() {
+  if (!api.hasSecret) return false;
+  const k = mediaSettings().image.provider;
+  return api.hasSecret(k === 'seedream' ? 'byteplus' : k).catch(() => false);
 }
 export async function importStills(shotId) {
   const imgs = await api.openImages(); if (!imgs?.length) return 0;

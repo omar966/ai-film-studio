@@ -119,6 +119,11 @@ export class Stage {
       if (!this.hover || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
       const k = e.key.toLowerCase();
       if (k === 'f') { e.preventDefault(); if (!e.repeat) this.frameSelected(); return; }
+      // Blender-like keys: G move, R rotate, Space play, Delete removes the selected prop, Esc lets go
+      if (k === 'g' || k === 'r') { if (this.selection && ['character', 'prop'].includes(this.selection.kind)) { e.preventDefault(); this.setTool(k === 'g' ? 'move' : 'rotate'); this.cb.onTool?.(this.tool); } return; }
+      if (k === ' ') { e.preventDefault(); if (!e.repeat) this.cb.onSpace?.(); return; }
+      if ((k === 'delete' || k === 'backspace') && this.selection?.kind === 'prop') { e.preventDefault(); this.cb.onDeleteProp?.(this.selection.id); this.select(null); return; }
+      if (k === 'escape' && this.selection) { this.select(null); return; }
       if (k.length !== 1 || !'wasdqe'.includes(k)) return;
       e.preventDefault();
       if (this.main === 'camera' && !this.lockCam) this._toFreeView();

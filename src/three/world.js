@@ -176,7 +176,7 @@ export class World {
     const setReady = set?.modelId ? !!getLoaded(set.modelId) : false;
     if (set?.modelId && !setReady) loadModel(set.modelId).then((r) => r && !r.error && this.onAsset?.());
     const propsReady = (set?.props || []).every((p) => p.type !== 'model' || getLoaded(p.modelId));
-    const sig = `${look.id}|${(look.palette || []).join('')}|${intExt}|${time}|${set?.modelId || ''}|${set?.size || ''}|${setReady}|${JSON.stringify(room)}|${JSON.stringify(set?.props || [])}|${propsReady}|${JSON.stringify(set?.terrain || null)}|${set?.yaw || 0}|${JSON.stringify(set?.offset || null)}|${set?.hideRoom ? 1 : 0}|${set?.fog ?? 1}|${set?.backdrop ? `${set.backdrop.mode}:${set.backdrop.dataUrl?.length}:${set.backdrop.dist || 0}:${set.backdrop.scale || 1}:${this.backdropTex.has(set.backdrop.dataUrl)}` : ''}`;
+    const sig = `${look.id}|${(look.palette || []).join('')}|${intExt}|${time}|${set?.modelId || ''}|${set?.size || ''}|${setReady}|${JSON.stringify(room)}|${JSON.stringify(set?.props || [])}|${propsReady}|${JSON.stringify(set?.terrain || null)}|${set?.yaw || 0}|${JSON.stringify(set?.offset || null)}|${set?.hideRoom ? 1 : 0}|${set?.fog ?? 1}|${set?.backdrop ? `${set.backdrop.keep3d ? 'k' : ''}${JSON.stringify(set.backdrop.cam || '')}${set.backdrop.mode}:${set.backdrop.dataUrl?.length}:${set.backdrop.dist || 0}:${set.backdrop.scale || 1}:${this.backdropTex.has(set.backdrop.dataUrl)}` : ''}`;
     if (sig === this.sig) return;
     this.sig = sig;
     const tod = timeOfDay(time);
@@ -227,14 +227,25 @@ export class World {
       const grid = new THREE.GridHelper(Math.max(RW, RD), Math.round(Math.max(RW, RD)), '#000000', '#000000');
       grid.position.y = 0.004; grid.material.transparent = true; grid.material.opacity = 0.12; this.setGroup.add(grid);
     }
-    // backdrop: a photo or generated image behind the set (wall card, full-screen background or 360 surround)
-    const bd = set?.backdrop;
+    // backdrop: a photo or generated image behind the set (wall card, full-screen background, 360 surround, or a plate matched to the photo's camera)
+    const bd = set?.backdrop; let plate = false;
+    const nGround = this.setGroup.children.length;
     if (bd?.dataUrl) {
       const tex = this.backdropTex.get(bd.dataUrl);
       if (!tex) {
         new THREE.TextureLoader().load(bd.dataUrl, (t2) => { t2.colorSpace = THREE.SRGBColorSpace; this.backdropTex.set(bd.dataUrl, t2); this.sig = ''; this.onAsset?.(); });
       } else if (bd.mode === 'screen') {
         this.scene.background = tex; this.bgLook = tex;
+      } else if (bd.mode === 'matched' && bd.cam) {
+        // the location photo as a plate, lined up with the camera it was taken from: everything 3D draws over it
+        const img = tex.image; const asp = img && img.width ? img.width / img.height : 16 / 9;
+        const P = new THREE.Vector3(...bd.cam.pos), T = new THREE.Vector3(...bd.cam.target);
+        const dir = T.clone().sub(P).normalize(); const dist = 240;
+        const h = 2 * dist * Math.tan(((vfovDeg(bd.cam.lens || 28) * Math.PI) / 180) / 2) * (bd.scale || 1);
+        const card = new THREE.Mesh(new THREE.PlaneGeometry(h * asp, h), new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, fog: false, depthTest: false, depthWrite: false }));
+        card.position.copy(P).addScaledVector(dir, dist); card.lookAt(P); card.renderOrder = -1000; card.frustumCulled = false;
+        card.userData.plate = true;
+        this.setGroup.add(card); plate = true;
       } else if (bd.mode === '360') {
         tex.mapping = THREE.EquirectangularReflectionMapping; this.scene.background = tex; this.bgLook = tex;
       } else {
@@ -256,6 +267,16 @@ export class World {
     if (setReady) {
       const m = instantiate(set.modelId, { size: set.size || 14 });
       if (m) { m.rotation.y = ((set.yaw || 0) * Math.PI) / 180; if (set.offset) m.position.set(set.offset.x || 0, set.offset.y || 0, set.offset.z || 0); this.setGroup.add(m); }
+    }
+    // with a matched photo plate the photo IS the set: the ground only catches shadows, the built set pieces hide (unless kept)
+    if (plate) {
+      const shadow = new THREE.ShadowMaterial({ opacity: 0.32 });
+      this.setGroup.children.forEach((o, i) => {
+        if (o.userData.plate) return;
+        if (i < nGround) o.traverse((m) => { if (m.isMesh) m.material = shadow; else if (m.isLineSegments) m.visible = false; });
+        else if (!bd.keep3d) o.visible = false;
+      });
+      this.scene.fog = null;
     }
     this.palette = look.palette;
   }

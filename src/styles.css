@@ -253,4 +253,12 @@ textarea.json { font-family: var(--mono); font-size: 12px; min-height: 420px; wh
 .idea .frames2 .f { border-radius: 0; }
 .dirgal { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
 @media (max-width: 1250px) { .dirgrid { grid-template-columns: 1fr; } }
+/* studio layout: a big camera that stays on screen, the tools in a side panel that scrolls on its own */
+.director.studio { grid-template-columns: 240px minmax(0, 1fr); }
+.dirgrid.studio { grid-template-columns: minmax(0, 1.65fr) minmax(340px, 1fr); }
+.dirgrid.studio .dirleft { position: sticky; top: 8px; }
+.dirgrid.studio .dirright { position: sticky; top: 8px; max-height: calc(100vh - 96px); overflow: auto; padding-right: 4px; }
+.dirgrid.studio .dirright > .segmented:first-child { position: sticky; top: 0; z-index: 4; background: var(--panel); flex-shrink: 0; box-shadow: 0 6px 10px -4px var(--panel); }
+.dirgrid.studio .dirright .dirgal { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+@media (max-width: 1100px) { .dirgrid.studio { grid-template-columns: 1fr; } .dirgrid.studio .dirleft, .dirgrid.studio .dirright { position: static; max-height: none; } }
 @media (max-width: 900px) { .director { grid-template-columns: 1fr; } .director .beats { position: static; max-height: 280px; } }

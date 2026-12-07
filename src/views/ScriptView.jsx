@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import { useStore, update } from '../store.js';
 import { api } from '../api.js';
+import { prepareFilm } from '../ai/tasks.js';
+import { aiReady } from '../ai/run.js';
 import { Btn, Modal, Empty, Icon, Segmented } from '../components/ui.jsx';
 import { scenesFromFile } from '../script/importer.js';
 import { parseScriptText, parsePastedScene, finalizeScene, parseFountain, parseHeading, uid } from '../script/parse.js';
@@ -54,6 +56,19 @@ function PasteModal({ onClose }) {
       </div>
     </Modal>
   );
+}
+
+// One click: the AI drafts the whole film (bible, sets, blocking, shots) in the background; you refine it shot by shot
+function PrepareBtn() {
+  const preparing = useStore((s) => s.preparing);
+  const toast = useStore((s) => s.toast);
+  const ready = aiReady();
+  const go = async () => {
+    toast('Preparing your film in the background: story bible, sets, blocking and a first shot plan for every scene. Keep working; the status bar shows where it is.', 'info');
+    try { const n = await prepareFilm(); toast(`Your film is drafted: ${n} new shot${n === 1 ? '' : 's'}. Open Shots, Direct shot by shot to change anything.`, 'good'); }
+    catch (e) { toast(e.message, 'error'); }
+  };
+  return <Btn kind="ai" icon="sparkle" disabled={!ready || preparing} onClick={go} title={ready ? 'The AI drafts everything (story bible, sets, blocking, shots for every scene) so you start from a full first version and only change what you want' : 'Set up an AI engine in Settings first'}>{preparing ? 'Preparing...' : 'Prepare my film'}</Btn>;
 }
 
 export default function ScriptView() {
@@ -152,6 +167,7 @@ export default function ScriptView() {
         </div>
         <Btn icon="open" onClick={importClick} disabled={busy}>Import file</Btn>
         <Btn icon="plus" onClick={() => setPaste(true)}>Paste scene(s)</Btn>
+        <PrepareBtn />
         <Btn kind="primary" icon="direction" onClick={() => setView('direction')}>Next: Direction</Btn>
       </div>
       <div className="scenes">

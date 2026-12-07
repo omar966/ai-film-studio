@@ -235,15 +235,17 @@ function LocationBackdrop({ loc }) {
   const bd = loc.backdrop;
   const setB = (v) => update((d) => { d.bible.locations.find((x) => x.id === loc.id).backdrop = v; });
   const prov = { openai: 'ChatGPT (OpenAI)', gemini: 'Gemini', seedream: 'Seedream' }[mediaSettings().image.provider] || 'AI';
+  const photo = (loc.refs || []).find((r) => r.id === loc.set?.photoRef) || loc.refs?.[0];
+  const usePlate = () => { if (photo && loc.set?.photoCam) setB({ dataUrl: photo.dataUrl, mode: 'matched', cam: loc.set.photoCam, source: 'photo' }); };
   const useImage = async (imgs) => { if (!imgs?.[0]) return; const r = await prepImage(imgs[0], 'backdrop'); setB({ dataUrl: r.dataUrl, mode: bd?.mode || 'wall', source: 'upload' }); };
   return (
     <div className="card col" style={{ gap: 8, padding: 10 }}>
       <b className="small">Backdrop (what's seen behind the set)</b>
       <div className="row">
-        <select className="inp" style={{ width: 200, padding: '3px 6px' }} value={bd?.mode || 'wall'} onChange={(e) => bd && setB({ ...bd, mode: e.target.value })}>
-          <option value="wall">Backdrop wall behind the set</option><option value="screen">Full-screen background</option><option value="360">360° surround (panorama)</option>
+        <select className="inp" style={{ width: 200, padding: '3px 6px' }} value={bd?.mode || 'wall'} onChange={(e) => { const m = e.target.value; if (m === 'matched') usePlate(); else if (bd) setB({ ...bd, mode: m, cam: undefined }); }}>
+          <option value="matched" disabled={!loc.set?.photoCam}>The photo itself, lined up with its camera</option><option value="wall">Backdrop wall behind the set</option><option value="screen">Full-screen background</option><option value="360">360° surround (panorama)</option>
         </select>
-        {loc.refs?.[0] && <Btn sm onClick={() => setB({ dataUrl: loc.refs[0].dataUrl, mode: bd?.mode || 'wall', source: 'photo' })}>Use location photo</Btn>}
+        {loc.refs?.[0] && <Btn sm onClick={() => (loc.set?.photoCam ? usePlate() : setB({ dataUrl: loc.refs[0].dataUrl, mode: bd?.mode || 'wall', source: 'photo' }))} title={loc.set?.photoCam ? 'Use the photo itself as the location, lined up with the camera it was taken from. People and props stand in it and cast shadows; the built set pieces hide.' : 'Put the photo behind the set'}>Use location photo</Btn>}
         <Btn sm icon="open" onClick={async () => useImage(await api.openImages())}>Upload</Btn>
         {bd && <Btn sm kind="ghost danger" onClick={() => setB(null)}>Remove</Btn>}
       </div>
@@ -253,6 +255,8 @@ function LocationBackdrop({ loc }) {
           <Btn sm kind="ai" disabled={busy} onClick={async () => { setBusy(true); try { await generateBackdrop(loc.id, { prompt, mode: bd?.mode || 'wall', usePhotos: true }); toast('Backdrop ready', 'good'); } catch (e) { toast(e.message, 'error'); } setBusy(false); }}>{busy ? 'Painting...' : `Create with ${prov}`}</Btn>
         </div>
       )}
+      {bd?.mode === 'matched' && <label className="row small" style={{ gap: 6 }}><input type="checkbox" checked={!!bd.keep3d} onChange={(e) => setB({ ...bd, keep3d: e.target.checked })} />Also show the built set pieces (to check they line up with the photo)</label>}
+      {bd?.mode === 'matched' && <span className="small dim">Looks exact from the photo's camera and close to it. Shots far from that angle will show the photo stretched: move the camera back towards the photo's view, or switch to a backdrop wall.</span>}
       {bd && (
         <div className="row small" style={{ flexWrap: 'nowrap' }}>
           <img src={bd.dataUrl} alt="" style={{ height: 46, borderRadius: 4 }} />
@@ -396,6 +400,7 @@ export function SetEditor({ location, onClose }) {
           <div className="row">
             <Btn kind="ai" icon="sparkle" disabled={busy || !aiReady()} onClick={rebuild}>{busy === true ? (loc.refs?.length ? 'Building from the photos (1-3 min)...' : 'Designing...') : loc.refs?.length ? (loc.set && !loc.set.starter ? 'Rebuild from photos' : 'Build from photos') : 'Design set with AI'}</Btn>
             {loc.refs?.length > 0 && loc.set && !loc.set.starter && canSee() && <Btn icon="sparkle" disabled={busy || !aiReady()} onClick={refine} title="The AI looks at the photo and a render of the set from the same camera, and fixes what differs">{busy === 'refine' ? 'Comparing...' : 'Match photo again'}</Btn>}
+            {loc.set?.photoCam && loc.refs?.length > 0 && <Btn icon="image" kind={loc.backdrop?.mode === 'matched' ? 'primary' : undefined} onClick={() => update((d) => { const l = d.bible.locations.find((x) => x.id === loc.id); if (l.backdrop?.mode === 'matched') l.backdrop = null; else { const ph = (l.refs || []).find((r) => r.id === l.set.photoRef) || l.refs[0]; l.backdrop = { dataUrl: ph.dataUrl, mode: 'matched', cam: l.set.photoCam, source: 'photo' }; } })} title="Use the photo itself as the location, lined up with the camera it was taken from: exact likeness. People and props stand in it and cast shadows; the built pieces hide. Best for shots near the photo's angle.">{loc.backdrop?.mode === 'matched' ? 'Photo is the set (on)' : 'Use the photo as the set'}</Btn>}
             <span className="small dim">{loc.set?.starter ? 'Starter set (from the name). ' : loc.set?.refined ? `Matched to the photo ${loc.set.refined}x. ` : ''}{loc.refs?.length ? `${loc.refs.length} photo${loc.refs.length > 1 ? 's' : ''}` : 'No photos yet: the AI designs it from the script'}{loc.refs?.length && !canSee() ? '. Your AI engine cannot see images.' : ''}</span>
           </div>
           {loc.refs?.length > 0 && <div className="row" style={{ gap: 6 }}>{loc.refs.map((r) => <img key={r.id} src={r.dataUrl} alt="" style={{ height: 70, borderRadius: 6 }} />)}</div>}

@@ -83,3 +83,4 @@ function download(name, content) {
 }
 
 export const api = window.api || browserStub;
+if (!window.api) window.__afsApi = browserStub; // browser preview: lets tests stand in for desktop-only features
