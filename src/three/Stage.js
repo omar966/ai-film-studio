@@ -107,6 +107,20 @@ export class Stage {
     container.addEventListener('pointermove', this._onHandleHover);
     this.canvas.addEventListener('pointerdown', (e) => { this._down = { x: e.clientX, y: e.clientY }; });
     this.canvas.addEventListener('pointerup', (e) => this._click(e));
+    // fly the shot camera with the keyboard while looking through it (W/S forward and back, A/D sideways, Q/E down and up, Shift = faster)
+    this.keys = new Set(); this.hover = false; this.loop = false;
+    this._onKeyDown = (e) => {
+      if (!this.hover || this.main !== 'camera' || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
+      const k = e.key.toLowerCase(); if (!'wasdqe'.includes(k) || k.length !== 1) return;
+      e.preventDefault(); this.keys.add(k); if (e.shiftKey) this.keys.add('shift');
+    };
+    this._onKeyUp = (e) => {
+      const k = e.key.toLowerCase(); if (k === 'shift') this.keys.delete('shift');
+      if (this.keys.delete(k) && ![...this.keys].some((x) => 'wasdqe'.includes(x))) { this.keys.clear(); this._commitCamera(this.autoKey ? 'cur' : this.editKey); }
+    };
+    window.addEventListener('keydown', this._onKeyDown); window.addEventListener('keyup', this._onKeyUp);
+    this.canvas.addEventListener('pointerenter', () => { this.hover = true; });
+    this.canvas.addEventListener('pointerleave', () => { this.hover = false; });
     this.ro = new ResizeObserver(() => this._resize());
     this.ro.observe(container);
     this._resize();
@@ -120,6 +134,7 @@ export class Stage {
     this.container.removeEventListener('pointerdown', this._onHandleDown, true);
     this.container.removeEventListener('pointermove', this._onHandleHover);
     this.ro.disconnect();
+    window.removeEventListener('keydown', this._onKeyDown); window.removeEventListener('keyup', this._onKeyUp);
     this.tc.detach(); this.tc.dispose(); this.orbit.dispose(); this.lensOrbit.dispose();
     this.renderer.dispose();
     this.canvas.remove();
@@ -395,6 +410,21 @@ export class Stage {
     this._updateGizmos();
   }
 
+  _fly(dt) {
+    const speed = (this.keys.has('shift') ? 6 : 2) * Math.min(dt, 0.1);
+    const fwd = new THREE.Vector3(); this.shotCam.getWorldDirection(fwd); fwd.y = 0; if (fwd.lengthSq() < 1e-6) return; fwd.normalize();
+    const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+    const mv = new THREE.Vector3();
+    if (this.keys.has('w')) mv.add(fwd); if (this.keys.has('s')) mv.sub(fwd);
+    if (this.keys.has('d')) mv.add(right); if (this.keys.has('a')) mv.sub(right);
+    if (this.keys.has('e')) mv.y += 1; if (this.keys.has('q')) mv.y -= 1;
+    if (!mv.lengthSq()) return;
+    mv.normalize().multiplyScalar(speed);
+    this._syncLensOrbit();
+    this.shotCam.position.add(mv); this.lensOrbit.target.add(mv); this.lensOrbit.update();
+    this._lensDragged();
+  }
+
   // ----- selection & dragging
   select(sel) {
     this.selection = sel;
@@ -531,9 +561,10 @@ export class Stage {
     const dur = Math.max(1, this.data.shot.duration || 5);
     if (this.playing) {
       this.t += dt / dur;
-      if (this.t >= 1) { this.t = 1; this.playing = false; this.cb.onEnded?.(); }
+      if (this.t >= 1) { if (this.loop) this.t = 0; else { this.t = 1; this.playing = false; this.cb.onEnded?.(); } }
       this.cb.onTime?.(this.t);
     }
+    if (this.keys.size && this.main === 'camera' && !this.playing) this._fly(dt);
     let key;
     if (this.autoKey && !this.playing) key = this._key('cur');
     else if (this.playing || this.scrub !== null) key = sampleCamera(cam, this.t);

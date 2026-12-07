@@ -13,7 +13,7 @@ const FOOT = {
 const ROUND = { tree: 1.4, lamp: 0.4, pillar: 0.5, rock: 1.1, ball: 0.3, chromeball: 0.3 };
 const snap = (v) => Math.round(v * 20) / 20;
 
-export function PlanEdit({ layout, moves = {}, camera, characters, set, aspect = 16 / 9, mode = 'place', selected, onSelect, onPlace, onTurn, onMoveTo, onTurnEnd, height = 320 }) {
+export function PlanEdit({ layout, moves = {}, camera, characters, set, aspect = 16 / 9, mode = 'place', selected, onSelect, onPlace, onTurn, onMoveTo, onTurnEnd, onCamera, height = 320 }) {
   const svg = useRef(null);
   const [drag, setDrag] = useState(null); // { id, what: 'place' | 'turn' | 'end' | 'endturn' }
   const frozen = useRef(null);
@@ -30,7 +30,7 @@ export function PlanEdit({ layout, moves = {}, camera, characters, set, aspect =
     const cx0 = core.reduce((n, p) => n + p[0], 0) / core.length, cz0 = core.reduce((n, p) => n + p[1], 0) / core.length;
     const near = (x, z, r) => Math.hypot(x - cx0, z - cz0) < r;
     for (const p of [...(layout?.props || []), ...(set?.props || [])]) if (near(p.x, p.z, 5)) pts.push([p.x, p.z]);
-    for (const k of [camera?.start, camera?.end]) if (k && near(k.pos[0], k.pos[2], 6)) pts.push([k.pos[0], k.pos[2]]);
+    for (const k of [camera?.start, camera?.end]) if (k && near(k.pos[0], k.pos[2], onCamera ? 14 : 6)) pts.push([k.pos[0], k.pos[2]]);
     if (!pts.length) pts.push([0, 0]);
     let [minX, maxX, minZ, maxZ] = [Infinity, -Infinity, Infinity, -Infinity];
     for (const [x, z] of pts) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minZ = Math.min(minZ, z); maxZ = Math.max(maxZ, z); }
@@ -55,9 +55,23 @@ export function PlanEdit({ layout, moves = {}, camera, characters, set, aspect =
     setDrag({ id, what: what === 'place' && mode === 'move' ? 'end' : what });
     if (what === 'place' && mode === 'move' && !moves[id]) { const c = chars[id]; onMoveTo?.(id, { x: c.x, z: c.z }); }
   };
+  // the camera: drag its body to move it (it keeps looking at the same point), drag the aim dot to turn it
+  const startCam = (e, which, what) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    frozen.current = live;
+    setDrag({ cam: which, what, key: camera[which] });
+  };
   const move = (e) => {
     if (!drag) return;
     const w = toWorld(e);
+    if (drag.cam) {
+      const k = drag.key;
+      const tgt = k.target; // heights above the ground are worked out by the caller
+      if (drag.what === 'pos') { const pos = [snap(w.x), k.pos[1], snap(w.z)]; onCamera?.(drag.cam, { pos, target: tgt }); drag.key = { ...k, pos, target: tgt }; }
+      else { const t = [snap(w.x), tgt[1], snap(w.z)]; onCamera?.(drag.cam, { pos: k.pos, target: t }); drag.key = { ...k, target: t }; }
+      return;
+    }
     const c = chars[drag.id], m = moves[drag.id];
     if (drag.what === 'place') onPlace?.(drag.id, { x: snap(w.x), z: snap(w.z) });
     else if (drag.what === 'end') onMoveTo?.(drag.id, { x: snap(w.x), z: snap(w.z) });
@@ -77,11 +91,22 @@ export function PlanEdit({ layout, moves = {}, camera, characters, set, aspect =
     const p2 = [k.pos[0] + Math.cos(ang + half) * L, k.pos[2] + Math.sin(ang + half) * L];
     return <path d={`M${X(k.pos[0])},${Z(k.pos[2])} L${X(p1[0])},${Z(p1[1])} L${X(p2[0])},${Z(p2[1])}z`} fill={color} fillOpacity="0.1" stroke={color} strokeOpacity="0.55" strokeWidth="1" />;
   };
-  const camDot = (k, color) => {
+  const camDot = (k, color, which) => {
     if (!k) return null;
     const x = Math.max(8, Math.min(W - 8, X(k.pos[0]))), y = Math.max(8, Math.min(H - 8, Z(k.pos[2])));
     const a = Math.atan2(k.target[2] - k.pos[2], k.target[0] - k.pos[0]) * 180 / Math.PI;
-    return <g transform={`translate(${x} ${y}) rotate(${a})`}><rect x="-7" y="-5" width="10" height="10" rx="2" fill={color} /><path d="M3,-3 L9,-6 L9,6 L3,3z" fill={color} /></g>;
+    const tx = X(k.target[0]), ty = Z(k.target[2]);
+    const aimIn = tx > 4 && tx < W - 4 && ty > 4 && ty < H - 4;
+    return (
+      <g>
+        {onCamera && aimIn && <line x1={x} y1={y} x2={tx} y2={ty} stroke={color} strokeOpacity="0.5" strokeDasharray="2 3" />}
+        <g transform={`translate(${x} ${y}) rotate(${a})`} style={onCamera ? { cursor: 'grab' } : undefined} onPointerDown={onCamera ? (e) => startCam(e, which, 'pos') : undefined}>
+          {onCamera && <circle r="13" fill="transparent" />}
+          <rect x="-7" y="-5" width="10" height="10" rx="2" fill={color} /><path d="M3,-3 L9,-6 L9,6 L3,3z" fill={color} />
+        </g>
+        {onCamera && aimIn && <circle cx={tx} cy={ty} r="5" fill="#0b0e15" stroke={color} strokeWidth="2" style={{ cursor: 'crosshair' }} onPointerDown={(e) => startCam(e, which, 'aim')}><title>Drag to aim the camera</title></circle>}
+      </g>
+    );
   };
   const prop = (p, fixed) => {
     const s = p.scale || 1;
@@ -144,8 +169,8 @@ export function PlanEdit({ layout, moves = {}, camera, characters, set, aspect =
           </g>
         );
       })}
-      {camDot(camera?.start, '#4ade80')}
-      {camera && JSON.stringify(camera.start) !== JSON.stringify(camera.end) && camDot(camera.end, '#f87171')}
+      {camera && JSON.stringify(camera.start) !== JSON.stringify(camera.end) && camDot(camera.end, '#f87171', 'end')}
+      {camDot(camera?.start, '#4ade80', 'start')}
     </svg>
   );
 }

@@ -100,7 +100,27 @@ export function buildShot(project, scene, plan, prev = null) {
   if (Object.keys(anim).length) shot.anim = anim;
   // subjects must be in the shot
   shot.subjects = shot.subjects.filter((id) => L.characters?.[id]);
-  return frameShot(project, shot, prev);
+  const out = frameShot(project, shot, prev);
+  return plan.cam ? placeCamera(out, plan.cam) : out;
+}
+
+// The director placed the camera by hand on the plan: { start: {pos, target}, end?: {pos, target} }. The lens stays the shot's.
+// Without a hand-placed end, a still shot keeps the camera where it starts and a moving one keeps its automatic end.
+function placeCamera(shot, cam) {
+  const c = shot.camera;
+  const key = (k, base) => ({ ...base, pos: k.pos.map(Number), target: k.target.map(Number) });
+  const moving = JSON.stringify(c.start) !== JSON.stringify(c.end);
+  const auto = clone(c.start);
+  if (cam.start) c.start = key(cam.start, c.start);
+  if (cam.end) c.end = key(cam.end, c.end);
+  else if (!moving || shot.movement === 'static') c.end = clone(c.start);
+  else if (cam.start) { // keep the automatic move (crane, dolly...) but from where the camera now starts
+    const dp = c.start.pos.map((v, i) => v - auto.pos[i]), dt = c.start.target.map((v, i) => v - auto.target[i]);
+    c.end = { ...c.end, pos: c.end.pos.map((v, i) => +(v + dp[i]).toFixed(3)), target: c.end.target.map((v, i) => +(v + dt[i]).toFixed(3)) };
+  }
+  c.mid = [];
+  shot.cameraByHand = true;
+  return shot;
 }
 
 // Put a shot into the project (inside update): after `afterId`, or first in its scene when afterId is null

@@ -2,6 +2,7 @@
 // the shots that already cover it, and a shot being built: its setup (same moment / continue the action / new setup),
 // where people start and where they move (top-down plan), the shot size, angle, move and lens with rendered previews.
 // Add it and go on to the next moment, or let the AI suggest ideas for a moment or direct the rest for you.
+import { terrainHeight } from '../three/terrain.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore, update } from '../store.js';
 import { Btn, Empty, Icon, Segmented } from '../components/ui.jsx';
@@ -13,7 +14,9 @@ import { sceneBeats, beatCoverage, shotBeforeBeat, draftForBeat } from '../film/
 import { buildShot, startBlocking, addPlannedShot, frameShot, withPlanScene, seatFor } from '../film/plan.js';
 import { shotLayout, isOwn, freeSpot } from '../film/setup.js';
 import { mergeBible, heuristicBible, ensureLayout } from '../film/breakdown.js';
-import { locationSet } from '../three/lighting.js';
+import { locationSet, sceneLighting } from '../three/lighting.js';
+import { Stage } from '../three/Stage.js';
+import { lookById } from '../film/vocab.js';
 import { POSES } from '../three/rig.js';
 import { deleteShot } from '../film/shotOps.js';
 import { aiBeatIdeas, aiDirectRemaining, runSequential } from '../ai/tasks.js';
@@ -94,6 +97,61 @@ function Idea({ project, scene, idea, prev, onUse }) {
   );
 }
 
+// The shot's camera in a live 3D view, like framing a camera in Blender: look through it and fly it (drag to orbit,
+// right-drag to slide, wheel to dolly, W A S D / Q E to fly), or look around the set and drag the camera gizmos.
+// Play loops the shot so you can watch the move while you adjust it.
+function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace }) {
+  const host = useRef(null);
+  const stage = useRef(null);
+  const cbs = useRef({}); cbs.current = { onCamera, onPlace };
+  const [main, setMain] = useState('camera');
+  const [key, setKey] = useState('start');
+  const [playing, setPlaying] = useState(false);
+  const [loop, setLoop] = useState(true);
+  const [t, setT] = useState(0);
+  const moving = JSON.stringify(shot.camera.start) !== JSON.stringify(shot.camera.end) || !!shot.anim;
+  useEffect(() => {
+    const st = new Stage(host.current, {
+      onCameraChange: (which, k) => { if (which === 'start' || which === 'end') cbs.current.onCamera(which, k); },
+      onLayoutChange: (layout) => cbs.current.onPlace(layout.characters || {}),
+      onTime: (tt) => setT(tt),
+      onEnded: () => setPlaying(false),
+      onEditKey: (k) => setKey(k === 'end' ? 'end' : 'start'),
+    });
+    stage.current = st;
+    return () => st.dispose();
+  }, []);
+  useEffect(() => {
+    if (!stage.current) return;
+    stage.current.setData({ scene, layout: { ...shotLayout(project, shot), lighting: sceneLighting(project, scene.id) }, characters: project.bible.characters, look: lookById(project.direction.look), aspect, shot, set: locationSet(project, scene.id) });
+  }, [project, shot, scene?.id, aspect]);
+  useEffect(() => { stage.current?.setMain(main); if (stage.current && main === 'director') stage.current.frameDirector(); }, [main]);
+  useEffect(() => { stage.current?.setEditKey(key); if (!playing) stage.current?.setTime(key === 'end' ? 1 : 0); }, [key]);
+  useEffect(() => { if (stage.current) stage.current.loop = loop; }, [loop]);
+  useEffect(() => { if (!moving && key === 'end') setKey('start'); }, [moving]);
+  const play = () => {
+    const st = stage.current; if (!st) return;
+    if (playing) { st.pause(); setPlaying(false); return; }
+    st.play(); setPlaying(true);
+  };
+  return (
+    <div className="col" style={{ gap: 6 }}>
+      <div className="row small" style={{ gap: 6 }}>
+        <Segmented value={main} onChange={(m) => { stage.current?.pause(); setPlaying(false); setMain(m); }} options={[{ id: 'camera', label: 'Through the camera', hint: 'Fly the shot camera: drag to orbit, right-drag to slide, wheel to dolly, W A S D to move, Q E down and up (Shift = faster)' }, { id: 'director', label: 'Look around', hint: 'Orbit the set; click the green (start) or red (end) camera and drag its arrows' }]} />
+        {moving && <Segmented value={key} onChange={(k) => { stage.current?.pause(); setPlaying(false); setKey(k); }} options={[{ id: 'start', label: 'Start' }, { id: 'end', label: 'End' }]} />}
+        <span className="grow" />
+        <Btn sm icon={playing ? 'pause' : 'play'} onClick={play}>{playing ? 'Pause' : 'Play'}</Btn>
+        <label className="row small" style={{ gap: 4, cursor: 'pointer' }}><input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} />Loop</label>
+        <span className="dim" style={{ width: 70, textAlign: 'right' }}>{(t * shot.duration).toFixed(1)}s / {shot.duration}s</span>
+      </div>
+      <div ref={host} className="livecam" style={{ width: '100%', aspectRatio: '16 / 10', borderRadius: 10, overflow: 'hidden', background: '#07080c', position: 'relative' }} />
+      <div className="small dim">{main === 'camera'
+        ? <>Framing the <b style={{ color: key === 'end' ? '#f87171' : '#4ade80' }}>{key}</b> of the shot: drag to orbit, right-drag to slide, scroll to dolly in and out, <b>W A S D</b> to move and <b>Q E</b> to go down and up (Shift for faster). The small view shows the set from above.</>
+        : 'Orbit around the set. Click the green (start) or red (end) camera, or its aim ball, and drag the arrows. People can be dragged too.'}</div>
+    </div>
+  );
+}
+
 export default function DirectorView() {
   const project = useStore((s) => s.project);
   const platforms = useStore((s) => s.platforms);
@@ -146,6 +204,7 @@ export default function DirectorView() {
   const [mode, setMode] = useState('place');
   const [tab, setTab] = useState('size');
   const [t, setT] = useState(1);
+  const [look3d, setLook3d] = useState('live');
   const [ideas, setIdeas] = useState(null);
   const [busy, setBusy] = useState(null);
   const told = useRef(false);
@@ -211,7 +270,37 @@ export default function DirectorView() {
       return d2;
     });
   };
-  const setField = (k, v) => setDraft((dr) => ({ ...dr, [k]: v }));
+  const setField = (k, v) => setDraft((dr) => ({ ...dr, [k]: v, ...(['angle', 'movement'].includes(k) ? { cam: undefined } : {}) }));
+  // a hand-placed camera: starts from where the app put it, then follows the drags
+  // heights are kept above the ground under the camera and under the point it looks at (hills, cliffs)
+  const ground = (x, z) => (set?.terrain ? terrainHeight(set.terrain, x, z) : 0);
+  const above = (p) => p[1] - ground(p[0], p[2]);
+  const r3 = (v) => +v.toFixed(3);
+  const aimAbove = (k) => { const h = above(k.target); return h < 0.3 || h > 4 ? 1.3 : h; }; // an automatic camera may aim at a far point below the ground
+  const setCam = (which, k) => setDraft((dr) => {
+    const cur = vshot.camera, prevK = cur[which];
+    const cam = { start: dr.cam?.start || { pos: cur.start.pos, target: cur.start.target }, ...(dr.cam?.end ? { end: dr.cam.end } : {}) };
+    const hp = Math.max(0.2, above(prevK.pos)), ht = aimAbove(prevK);
+    cam[which] = { pos: [r3(k.pos[0]), r3(ground(k.pos[0], k.pos[2]) + hp), r3(k.pos[2])], target: [r3(k.target[0]), r3(ground(k.target[0], k.target[2]) + ht), r3(k.target[2])] };
+    return { ...dr, cam };
+  });
+  // from the live 3D camera: exact position and aim, no ground correction
+  const setCamAbs = (which, k) => setDraft((dr) => {
+    const cur = vshot.camera;
+    const cam = { start: dr.cam?.start || { pos: cur.start.pos, target: cur.start.target }, ...(dr.cam?.end ? { end: dr.cam.end } : {}) };
+    cam[which] = { pos: k.pos.map(r3), target: k.target.map(r3) };
+    return { ...dr, cam };
+  });
+  const camAim = (y) => setDraft((dr) => {
+    const cur = vshot.camera;
+    const at = (k) => ({ pos: k.pos, target: [k.target[0], r3(ground(k.target[0], k.target[2]) + y), k.target[2]] });
+    return { ...dr, cam: { start: at(dr.cam?.start || cur.start), ...(dr.cam?.end ? { end: at(dr.cam.end) } : {}) } };
+  });
+  const camHeight = (h) => setDraft((dr) => {
+    const cur = vshot.camera;
+    const lift = (k) => ({ pos: [k.pos[0], r3(ground(k.pos[0], k.pos[2]) + h), k.pos[2]], target: [k.target[0], r3(ground(k.target[0], k.target[2]) + aimAbove(k)), k.target[2]] });
+    return { ...dr, cam: { start: lift(dr.cam?.start || cur.start), ...(dr.cam?.end ? { end: lift(dr.cam.end) } : {}) } };
+  });
   // face someone (where they are at the start, or where they end up) or the camera
   const faceChips = (at, apply, atEnd) => [
     ...Object.entries(L?.characters || {}).filter(([id]) => id !== sel).map(([id, o]) => {
@@ -384,6 +473,8 @@ export default function DirectorView() {
 
               <div className="dirgrid">
                 <div className="col" style={{ gap: 8, minWidth: 0 }}>
+                  <Segmented value={look3d} onChange={setLook3d} options={[{ id: 'live', label: 'Live camera', hint: 'Fly the camera in 3D and play the shot on a loop' }, { id: 'frames', label: 'Start and end frames' }]} />
+                  {look3d === 'live' ? <LiveCamera project={P} shot={vshot} scene={scene} aspect={aspect} onCamera={(which, k) => setCamAbs(which, k)} onPlace={(chs) => { for (const [id, c] of Object.entries(chs)) { const o = L?.characters?.[id]; if (o && (Math.abs(o.x - c.x) > 0.01 || Math.abs(o.z - c.z) > 0.01 || Math.abs((o.rot || 0) - (c.rot || 0)) > 0.01)) editChar(id, { x: c.x, z: c.z, rot: c.rot }); } }} /> : <>
                   <div className="frames2">
                     <Frame args={shotFrameArgs(P, vshot, 'start', 560)} label="Start" />
                     {moving ? <Frame args={shotFrameArgs(P, vshot, t >= 1 ? 'end' : t, 560)} label={t >= 1 ? 'End' : `At ${(t * vshot.duration).toFixed(1)}s`} /> : <div className="f empty small dim">Nothing moves: add a camera move, or switch the plan to Moves and drag someone</div>}
@@ -395,6 +486,7 @@ export default function DirectorView() {
                       <span className="dim" style={{ width: 70, textAlign: 'right' }}>{(t * vshot.duration).toFixed(1)}s / {vshot.duration}s</span>
                     </div>
                   )}
+                  </>}
                 </div>
                 <div className="col" style={{ gap: 8, minWidth: 0 }}>
                   <div className="row" style={{ gap: 8 }}>
@@ -402,7 +494,18 @@ export default function DirectorView() {
                     <span className="small dim grow">{mode === 'place' ? 'Drag people to where they start; drag the white dot to turn them.' : 'Drag someone to where they go during the shot. Drag the end marker to adjust.'}</span>
                   </div>
                   <PlanEdit layout={L} moves={draft.moves || {}} camera={vshot.camera} characters={chars} set={planSet} aspect={aspect} mode={mode} selected={sel} onSelect={setSel}
-                    onPlace={(id, p) => editChar(id, p)} onTurn={(id, rot) => editChar(id, { rot })} onMoveTo={(id, p) => editMove(id, p)} onTurnEnd={(id, rot) => editMove(id, { rot })} />
+                    onPlace={(id, p) => editChar(id, p)} onTurn={(id, rot) => editChar(id, { rot })} onMoveTo={(id, p) => editMove(id, p)} onTurnEnd={(id, rot) => editMove(id, { rot })}
+                    onCamera={(which, k) => setCam(which, k)} />
+                  <div className="small dim">{draft.cam ? 'Camera placed by hand. Changing the size, angle or camera move frames it automatically again.' : 'Drag the green camera to move it, and its round aim dot to point it.'}</div>
+                  <div className="row small" style={{ gap: 6 }}>
+                    <span className="muted">Height</span>
+                    <input type="range" min="0.2" max="12" step="0.1" value={above(vshot.camera.start.pos)} onChange={(e) => camHeight(Number(e.target.value))} style={{ flex: 1, minWidth: 60, accentColor: 'var(--accent)' }} />
+                    <span style={{ width: 40 }}>{above(vshot.camera.start.pos).toFixed(1)} m</span>
+                    <span className="muted">Aim at</span>
+                    <input type="range" min="-1" max="6" step="0.1" value={Math.max(-1, Math.min(6, above(vshot.camera.start.target)))} onChange={(e) => camAim(Number(e.target.value))} style={{ flex: 1, minWidth: 60, accentColor: 'var(--accent)' }} title="Height of the point the camera looks at: lower tilts down, higher tilts up" />
+                    <span style={{ width: 40 }}>{above(vshot.camera.start.target).toFixed(1)} m</span>
+                    {draft.cam && <Btn sm kind="ghost" icon="refresh" onClick={() => setDraft((dr) => ({ ...dr, cam: undefined }))} title="Let the app frame the shot again from its size and angle">Auto</Btn>}
+                  </div>
                   <div className="chips" style={{ gap: 5 }}>
                     <span className="small muted" style={{ alignSelf: 'center' }}>In the shot:</span>
                     {chars.filter((c) => c.role !== 'extra' || L?.characters?.[c.id]).map((c) => {
@@ -433,7 +536,7 @@ export default function DirectorView() {
               <div>
                 <Segmented value={tab} onChange={setTab} options={[{ id: 'size', label: `Size · ${draft.size}` }, { id: 'angle', label: `Angle · ${(ANGLES.find((a) => a.id === draft.angle) || {}).label}` }, { id: 'move', label: `Camera · ${(MOVEMENTS.find((m) => m.id === draft.movement) || {}).label}` }, { id: 'lens', label: `Lens & time · ${vshot.lens}mm ${draft.duration}s` }]} />
                 <div style={{ marginTop: 10 }}>
-                  {tab === 'size' && <div className="gal dirgal">{SHOT_SIZES.map((s) => { const patch = draft.angle === 'ots' ? { size: s.id, lens: OTS_LENS[s.id] } : { size: s.id }; return <DraftThumb key={s.id} project={P} shot={vshot} prev={prev} patch={patch} label={`${s.short} · ${s.label}`} hint={s.hint} on={draft.size === s.id} onPick={() => setDraft((dr) => ({ ...dr, ...patch }))} />; })}</div>}
+                  {tab === 'size' && <div className="gal dirgal">{SHOT_SIZES.map((s) => { const patch = draft.angle === 'ots' ? { size: s.id, lens: OTS_LENS[s.id] } : { size: s.id }; return <DraftThumb key={s.id} project={P} shot={vshot} prev={prev} patch={patch} label={`${s.short} · ${s.label}`} hint={s.hint} on={draft.size === s.id} onPick={() => setDraft((dr) => ({ ...dr, ...patch, cam: undefined }))} />; })}</div>}
                   {tab === 'angle' && <div className="gal dirgal">{ANGLES.map((a) => <DraftThumb key={a.id} project={P} shot={vshot} prev={prev} patch={{ angle: a.id }} label={a.label} hint={a.hint} on={draft.angle === a.id} onPick={() => setField('angle', a.id)} />)}</div>}
                   {tab === 'move' && (
                     <div className="gal dirgal">{MOVEMENTS.map((m) => (
