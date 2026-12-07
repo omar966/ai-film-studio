@@ -304,7 +304,7 @@ export class World {
         Object.assign(obj.userData, { kind: 'character', id, sig });
         this.chars.set(id, obj); this.dynGroup.add(obj);
       }
-      obj.position.set(pos.x, this.groundAt(pos.x, pos.z), pos.z); obj.rotation.y = pos.rot || 0;
+      obj.position.set(pos.x, this.groundAt(pos.x, pos.z), pos.z); obj.rotation.y = pos.rot || 0; obj.scale.setScalar(pos.scale || 1);
       if (obj.userData.pose !== (pos.pose || 'stand') || obj.userData.posedRot !== obj.rotation.y) { setPose(obj, pos.pose || 'stand'); obj.userData.posedRot = obj.rotation.y; }
     }
     const props = layout?.props || [];

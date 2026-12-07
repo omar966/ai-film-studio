@@ -104,9 +104,15 @@ export function PlanEdit({ layout, moves = {}, camera, characters, set, aspect =
           {onCamera && <circle r="13" fill="transparent" />}
           <rect x="-7" y="-5" width="10" height="10" rx="2" fill={color} /><path d="M3,-3 L9,-6 L9,6 L3,3z" fill={color} />
         </g>
-        {onCamera && aimIn && <circle cx={tx} cy={ty} r="5" fill="#0b0e15" stroke={color} strokeWidth="2" style={{ cursor: 'crosshair' }} onPointerDown={(e) => startCam(e, which, 'aim')}><title>Drag to aim the camera</title></circle>}
       </g>
     );
+  };
+  // the aim point is a ring drawn under the people (the camera usually aims at someone): grab the ring itself
+  const camAim = (k, color, which) => {
+    if (!k || !onCamera) return null;
+    const tx = X(k.target[0]), ty = Z(k.target[2]);
+    if (!(tx > 4 && tx < W - 4 && ty > 4 && ty < H - 4)) return null;
+    return <circle cx={tx} cy={ty} r={R + 6} fill="none" stroke={color} strokeWidth="3" strokeDasharray="5 3" style={{ cursor: 'crosshair', pointerEvents: 'stroke' }} onPointerDown={(e) => startCam(e, which, 'aim')}><title>Drag the ring to aim the camera</title></circle>;
   };
   const prop = (p, fixed) => {
     const s = p.scale || 1;
@@ -138,6 +144,8 @@ export function PlanEdit({ layout, moves = {}, camera, characters, set, aspect =
       {(layout?.props || []).map((p) => prop(p, false))}
       {fr(camera?.start, '#4ade80')}
       {camera && JSON.stringify(camera.start) !== JSON.stringify(camera.end) && fr(camera.end, '#f87171')}
+      {camera && JSON.stringify(camera.start) !== JSON.stringify(camera.end) && camAim(camera.end, '#f87171', 'end')}
+      {camAim(camera?.start, '#4ade80', 'start')}
       {Object.entries(moves).map(([id, m]) => {
         const c = chars[id]; if (!c) return null;
         const ch = characters.find((x) => x.id === id);

@@ -78,7 +78,7 @@ export function computeCamera(shot, layout, aspect = 16 / 9, heights = {}) {
   }
   if (subs.length && size.id !== 'INS') {
     // scale eye-line framing to the characters' real heights (a child's close-up sits lower)
-    const k = subs.reduce((n, s) => n + (heights[String(s.id).split('@')[0]] || 1.75), 0) / subs.length / 1.75;
+    const k = subs.reduce((n, s) => n + (heights[String(s.id).split('@')[0]] || 1.75) * (s.scale || 1), 0) / subs.length / 1.75; // a character can be scaled in a shot
     targetY *= k; frameH *= Math.max(0.1, k) ** (['CU', 'ECU', 'MCU', 'MS', 'MWS', 'FS'].includes(size.id) ? 1 : 0.5);
     const pose = subs[0].pose && typeof subs[0].pose === 'object' ? subs[0].pose.ground : subs[0].pose;
     if (['sit', 'kneel', 'crouch'].includes(pose)) targetY *= 0.7;
@@ -168,41 +168,11 @@ export function computeCamera(shot, layout, aspect = 16 / 9, heights = {}) {
   }
 
   let start = { pos, target: tgt, lens, roll };
-  let end = { ...start };
+  let end;
   const d = norm(flat(sub(start.target, start.pos)));
   const left = [d[2], 0, -d[0]];
   const toCam = sub(start.pos, start.target);
-  switch (shot.movement) {
-    case 'push-in': end = { ...start, pos: lerp(start.pos, start.target, 0.35) }; break;
-    case 'pull-out': end = { ...start, pos: add(start.target, mul(toCam, 1.6)) }; break;
-    case 'pan-left': case 'pan-right': case 'whip-pan': {
-      const ang = (shot.movement === 'whip-pan' ? 80 : 35) * DEG * (shot.movement === 'pan-right' || shot.movement === 'whip-pan' ? -1 : 1);
-      end = { ...start, target: add(start.pos, rotY(sub(start.target, start.pos), ang)) }; break;
-    }
-    case 'tilt-up': end = { ...start, target: add(start.target, v(0, Math.max(1.2, len(toCam) * 0.5), 0)) }; break;
-    case 'tilt-down': end = { ...start, target: add(start.target, v(0, -Math.max(0.8, len(toCam) * 0.4), 0)) }; break;
-    case 'truck-left': end = { ...start, pos: add(start.pos, mul(left, 1.8)), target: add(start.target, mul(left, 1.8)) }; break;
-    case 'truck-right': end = { ...start, pos: add(start.pos, mul(left, -1.8)), target: add(start.target, mul(left, -1.8)) }; break;
-    case 'tracking-forward': {
-      // never drive through the people we are looking at
-      const step = Math.max(0, Math.min(2, len(flat(toCam)) - 0.9));
-      end = { ...start, pos: add(start.pos, mul(d, step)), target: add(start.target, mul(d, step)) }; break;
-    }
-    case 'tracking-back': end = { ...start, pos: add(start.pos, mul(d, -2)), target: add(start.target, mul(d, -2)) }; break;
-    case 'orbit-left': case 'orbit-right':
-      end = { ...start, pos: add(start.target, rotY(toCam, (shot.movement === 'orbit-left' ? -50 : 50) * DEG)) }; break;
-    case 'crane-up': end = { ...start, pos: add(start.pos, v(0, 2.5, 0)), target: add(start.target, v(0, 0.5, 0)) }; break;
-    case 'crane-down': start = { ...start, pos: add(start.pos, v(0, 2.5, 0)), target: add(start.target, v(0, 0.5, 0)) }; end = { ...end }; break;
-    case 'zoom-in': end = { ...start, lens: Math.min(300, Math.round(lens * 1.8)) }; break;
-    case 'zoom-out': end = { ...start, lens: Math.max(12, Math.round(lens / 1.8)) }; break;
-    case 'dolly-zoom': end = { ...start, pos: add(start.target, mul(toCam, 0.55)), lens: Math.max(12, Math.round(lens * 0.55)) }; break;
-    case 'drone-flyover': {
-      const base = { ...start };
-      start = { ...base, pos: add(add(base.pos, mul(d, -8)), v(0, 7, 0)) };
-      end = { ...base, pos: add(base.pos, v(0, 2, 0)) }; break;
-    }
-    default: break;
-  }
+  ({ start, end } = cameraMoveFrom(start, shot.movement));
   // someone the shot is about walks or runs somewhere: moving cameras go with them
   const fol = layout.follow;
   if (fol && FOLLOW.includes(shot.movement) && Math.hypot(fol.x1 - fol.x0, fol.z1 - fol.z0) > 0.5) {
@@ -272,4 +242,45 @@ export function describeMove(cam) {
   if (Math.abs(fwd) > moved * 0.6) return fwd > 0 ? 'push-in' : 'pull-out';
   const leftV = [da[2], 0, -da[0]];
   return dp[0] * leftV[0] + dp[2] * leftV[2] > 0 ? 'truck-left' : 'truck-right';
+}
+
+// A camera move from a start key: { start, end } (crane-down and drone-flyover begin higher than the given key)
+export function cameraMoveFrom(start, movement) {
+  let end = { ...start };
+  const d = norm(flat(sub(start.target, start.pos)));
+  const left = [d[2], 0, -d[0]];
+  const toCam = sub(start.pos, start.target);
+  const lens = start.lens;
+  switch (movement) {
+    case 'push-in': end = { ...start, pos: lerp(start.pos, start.target, 0.35) }; break;
+    case 'pull-out': end = { ...start, pos: add(start.target, mul(toCam, 1.6)) }; break;
+    case 'pan-left': case 'pan-right': case 'whip-pan': {
+      const ang = (movement === 'whip-pan' ? 80 : 35) * DEG * (movement === 'pan-right' || movement === 'whip-pan' ? -1 : 1);
+      end = { ...start, target: add(start.pos, rotY(sub(start.target, start.pos), ang)) }; break;
+    }
+    case 'tilt-up': end = { ...start, target: add(start.target, v(0, Math.max(1.2, len(toCam) * 0.5), 0)) }; break;
+    case 'tilt-down': end = { ...start, target: add(start.target, v(0, -Math.max(0.8, len(toCam) * 0.4), 0)) }; break;
+    case 'truck-left': end = { ...start, pos: add(start.pos, mul(left, 1.8)), target: add(start.target, mul(left, 1.8)) }; break;
+    case 'truck-right': end = { ...start, pos: add(start.pos, mul(left, -1.8)), target: add(start.target, mul(left, -1.8)) }; break;
+    case 'tracking-forward': {
+      // never drive through the people we are looking at
+      const step = Math.max(0, Math.min(2, len(flat(toCam)) - 0.9));
+      end = { ...start, pos: add(start.pos, mul(d, step)), target: add(start.target, mul(d, step)) }; break;
+    }
+    case 'tracking-back': end = { ...start, pos: add(start.pos, mul(d, -2)), target: add(start.target, mul(d, -2)) }; break;
+    case 'orbit-left': case 'orbit-right':
+      end = { ...start, pos: add(start.target, rotY(toCam, (movement === 'orbit-left' ? -50 : 50) * DEG)) }; break;
+    case 'crane-up': end = { ...start, pos: add(start.pos, v(0, 2.5, 0)), target: add(start.target, v(0, 0.5, 0)) }; break;
+    case 'crane-down': start = { ...start, pos: add(start.pos, v(0, 2.5, 0)), target: add(start.target, v(0, 0.5, 0)) }; end = { ...end }; break;
+    case 'zoom-in': end = { ...start, lens: Math.min(300, Math.round(lens * 1.8)) }; break;
+    case 'zoom-out': end = { ...start, lens: Math.max(12, Math.round(lens / 1.8)) }; break;
+    case 'dolly-zoom': end = { ...start, pos: add(start.target, mul(toCam, 0.55)), lens: Math.max(12, Math.round(lens * 0.55)) }; break;
+    case 'drone-flyover': {
+      const base = { ...start };
+      start = { ...base, pos: add(add(base.pos, mul(d, -8)), v(0, 7, 0)) };
+      end = { ...base, pos: add(base.pos, v(0, 2, 0)) }; break;
+    }
+    default: break;
+  }
+  return { start, end };
 }

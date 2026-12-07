@@ -7,7 +7,7 @@
 //          props: [...]                              (new / continue; null = same props)
 //          moves: { charId: { x, z, rot, pose, gait } } where someone goes during the shot and the pose they end in }
 import { normalizeShot, renumberShots, findCharacter } from './breakdown.js';
-import { computeCamera } from './camera.js';
+import { computeCamera, cameraMoveFrom } from './camera.js';
 import { aspectValue } from './vocab.js';
 import { framingLayout } from './anim.js';
 import { shotLayout, endState, previousShot } from './setup.js';
@@ -110,13 +110,13 @@ function placeCamera(shot, cam) {
   const c = shot.camera;
   const key = (k, base) => ({ ...base, pos: k.pos.map(Number), target: k.target.map(Number) });
   const moving = JSON.stringify(c.start) !== JSON.stringify(c.end);
-  const auto = clone(c.start);
   if (cam.start) c.start = key(cam.start, c.start);
   if (cam.end) c.end = key(cam.end, c.end);
   else if (!moving || shot.movement === 'static') c.end = clone(c.start);
-  else if (cam.start) { // keep the automatic move (crane, dolly...) but from where the camera now starts
-    const dp = c.start.pos.map((v, i) => v - auto.pos[i]), dt = c.start.target.map((v, i) => v - auto.target[i]);
-    c.end = { ...c.end, pos: c.end.pos.map((v, i) => +(v + dp[i]).toFixed(3)), target: c.end.target.map((v, i) => +(v + dt[i]).toFixed(3)) };
+  else { // the chosen move (push-in, crane, orbit...) played from where the camera was placed
+    const m = cameraMoveFrom(clone(c.start), shot.movement);
+    const dp = c.start.pos.map((v, i) => v - m.start.pos[i]), dt = c.start.target.map((v, i) => v - m.start.target[i]);
+    c.end = { ...m.end, pos: m.end.pos.map((v, i) => +(v + dp[i]).toFixed(3)), target: m.end.target.map((v, i) => +(v + dt[i]).toFixed(3)) };
   }
   c.mid = [];
   shot.cameraByHand = true;
