@@ -45,7 +45,7 @@ const browserStub = {
   exportFolder: async (files) => { for (const f of files.filter((f) => !f.dataUrl && !f.copyFrom)) download(f.name.replace(/\//g, '_'), f.content); return 'downloads'; },
   listModels: async () => memModels.map(({ bytes, ...m }) => m),
   readModel: async (id) => memModels.find((m) => m.id === id)?.bytes || null,
-  importModels: (kind) => pickFile(kind === 'video' ? 'video/*,.mp4,.webm,.mov' : kind === 'image' ? 'image/*' : kind === 'audio' ? 'audio/*,.wav,.mp3,.ogg,.m4a' : kind === 'hdri' ? '.hdr,.exr,.jpg,.jpeg,.png' : '.glb,.gltf,.fbx', true).then((files) => Promise.all((files || []).map(async (f) => {
+  importModels: (kind) => pickFile(kind === 'video' ? 'video/*,.mp4,.webm,.mov' : kind === 'image' ? 'image/*' : kind === 'audio' ? 'audio/*,.wav,.mp3,.ogg,.m4a' : kind === 'hdri' ? '.hdr,.exr,.jpg,.jpeg,.png' : '.glb,.gltf,.fbx,.obj', true).then((files) => Promise.all((files || []).map(async (f) => {
     const m = { id: 'm_' + Math.random().toString(36).slice(2, 10), ext: f.name.split('.').pop().toLowerCase(), name: f.name.replace(/\.[^.]+$/, ''), kind, source: 'upload', bytes: new Uint8Array(await f.arrayBuffer()) };
     memModels.push(m); const { bytes, ...meta } = m; return meta;
   }))),

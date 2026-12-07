@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
+import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { api } from '../api.js';
 import { unzipSync, strFromU8 } from 'fflate';
@@ -26,7 +27,8 @@ export function loadModel(id) {
       if (!bytes || !meta) throw new Error('Model file not found in the library');
       const buf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
       let scene, animations = [];
-      if (meta.ext === 'fbx') { scene = new FBXLoader().parse(buf, ''); animations = scene.animations || []; }
+      if (meta.ext === 'obj') { scene = new OBJLoader().parse(new TextDecoder().decode(bytes)); scene.traverse((o) => { if (o.isMesh && (!o.material || o.material.type === 'MeshPhongMaterial')) o.material = new THREE.MeshStandardMaterial({ color: o.material?.color || '#9a9a9a', roughness: 0.8 }); }); }
+      else if (meta.ext === 'fbx') { scene = new FBXLoader().parse(buf, ''); animations = scene.animations || []; }
       else if (meta.ext === 'zip') {
         // a glTF archive (Sketchfab): resolve scene.gltf's external files from the zip
         const files = unzipSync(new Uint8Array(buf));
@@ -91,6 +93,7 @@ export function instantiate(id, { height, size, yaw = 0 } = {}) {
 export const modelIdsFor = ({ characters = [], layout, set }) => [
   ...characters.map((c) => c.model?.kind === 'file' && c.model.modelId),
   ...((layout?.props || []).map((p) => p.type === 'model' && p.modelId)),
+  ...Object.values(layout?.characters || {}).flatMap((c) => Object.values(c?.hold || {}).map((h) => h?.model)),
   set?.modelId,
   ...((set?.props || []).map((p) => p.type === 'model' && p.modelId)),
 ].filter(Boolean);

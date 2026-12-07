@@ -309,8 +309,8 @@ export class World {
       }
       obj.position.set(pos.x, this.groundAt(pos.x, pos.z), pos.z); obj.rotation.y = pos.rot || 0; obj.scale.setScalar(pos.scale || 1);
       if (obj.userData.pose !== (pos.pose || 'stand') || obj.userData.posedRot !== obj.rotation.y) { setPose(obj, pos.pose || 'stand'); obj.userData.posedRot = obj.rotation.y; }
-      const hs = pos.hold ? JSON.stringify(pos.hold) : '';
-      if (obj.userData.holdSig !== hs) { obj.userData.holdSig = hs; syncHeld(obj, pos.hold); }
+      const hs = pos.hold ? JSON.stringify(pos.hold) + Object.values(pos.hold).map((h) => (h?.model ? !!getLoaded(h.model) : '')).join() : '';
+      if (obj.userData.holdSig !== hs) { obj.userData.holdSig = hs; syncHeld(obj, pos.hold, () => this.onAsset?.()); }
     }
     const props = layout?.props || [];
     const pw = new Set(props.map((p) => p.id));

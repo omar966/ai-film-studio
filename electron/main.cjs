@@ -347,7 +347,7 @@ ipcMain.handle('models:read', (_e, id) => {
 });
 ipcMain.handle('models:import', async (_e, kind) => {
   const r = await dialog.showOpenDialog(win, { title: kind === 'video' ? 'Import generated clips' : kind === 'image' ? 'Import images' : kind === 'audio' ? 'Import music or sound' : kind === 'hdri' ? 'Import an HDRI or 360 panorama' : kind === 'set' ? 'Import a 3D set piece' : 'Import a character model', properties: ['openFile', 'multiSelections'],
-    filters: kind === 'video' ? [{ name: 'Video', extensions: ['mp4', 'webm', 'mov', 'm4v', 'mkv'] }] : kind === 'image' ? [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] : kind === 'hdri' ? [{ name: 'HDRI / panorama', extensions: ['hdr', 'exr', 'jpg', 'jpeg', 'png'] }] : kind === 'audio' ? [{ name: 'Audio', extensions: ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'webm'] }] : [{ name: '3D models', extensions: ['glb', 'gltf', 'fbx'] }] });
+    filters: kind === 'video' ? [{ name: 'Video', extensions: ['mp4', 'webm', 'mov', 'm4v', 'mkv'] }] : kind === 'image' ? [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] : kind === 'hdri' ? [{ name: 'HDRI / panorama', extensions: ['hdr', 'exr', 'jpg', 'jpeg', 'png'] }] : kind === 'audio' ? [{ name: 'Audio', extensions: ['mp3', 'wav', 'ogg', 'm4a', 'aac', 'flac', 'webm'] }] : [{ name: '3D models', extensions: ['glb', 'gltf', 'fbx', 'obj'] }] });
   if (r.canceled) return [];
   return r.filePaths.map((p) => addModel(fs.readFileSync(p), { name: path.basename(p).replace(/\.[^.]+$/, ''), ext: path.extname(p).slice(1), kind, source: 'upload' }));
 });

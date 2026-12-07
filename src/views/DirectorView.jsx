@@ -19,6 +19,9 @@ import { Stage } from '../three/Stage.js';
 import { lookById } from '../film/vocab.js';
 import { POSES, toCustom, dirsOf, twistOf, mirrorPose } from '../three/rig.js';
 import { HAND_PROPS } from '../three/handProps.js';
+import { PROP_TYPES } from '../film/vocab.js';
+import { uid } from '../script/parse.js';
+import { api } from '../api.js';
 import { deleteShot } from '../film/shotOps.js';
 import { aiBeatIdeas, aiDirectRemaining, runSequential, aiPoseFromWords } from '../ai/tasks.js';
 import { aiReady } from '../ai/run.js';
@@ -101,10 +104,10 @@ function Idea({ project, scene, idea, prev, onUse }) {
 // The shot's camera in a live 3D view, like framing a camera in Blender: look through it and fly it (drag to orbit,
 // right-drag to slide, wheel to dolly, W A S D / Q E to fly), or look around the set and drag the camera gizmos.
 // Play loops the shot so you can watch the move while you adjust it.
-function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace, duration, lim, onDuration, poseId, onPose, onPick, focusId }) {
+function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace, duration, lim, onDuration, poseId, onPose, onPick, onPickProp, focusId }) {
   const host = useRef(null);
   const stage = useRef(null);
-  const cbs = useRef({}); cbs.current = { onCamera, onPlace, onPose, onPick };
+  const cbs = useRef({}); cbs.current = { onCamera, onPlace, onPose, onPick, onPickProp };
   const lockRef = useRef(true), focusRef = useRef(focusId); focusRef.current = focusId;
   const [main, setMain] = useState('camera');
   const [key, setKey] = useState('start');
@@ -135,12 +138,12 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace, duration,
   useEffect(() => {
     const st = new Stage(host.current, {
       onCameraChange: (which, k) => { if (which === 'start' || which === 'end') cbs.current.onCamera(which, k); },
-      onLayoutChange: (layout) => cbs.current.onPlace(layout.characters || {}),
+      onLayoutChange: (layout) => cbs.current.onPlace(layout),
       onTime: (tt) => setT(tt),
       onEnded: () => setPlaying(false),
       onEditKey: (k) => setKey(k === 'end' ? 'end' : 'start'),
       onPoseChange: (id, pose) => cbs.current.onPose?.(id, pose),
-      onSelect: (sel) => { if (sel?.kind === 'character') cbs.current.onPick?.(sel.id); },
+      onSelect: (sel) => { if (sel?.kind === 'character') cbs.current.onPick?.(sel.id); else if (sel?.kind === 'prop') cbs.current.onPickProp?.(sel.id); },
       onMain: (m) => setMain(m),
     });
     st.setLock(lockRef.current); st.setFocus(focusRef.current);
@@ -232,6 +235,15 @@ function CharTools({ shot, id, c, camPos, ready, onChar, onMove }) {
     onChar({ pose: toCustom(dirsOf(cur), groundOf(cur), 'looking at the camera', tw) });
   };
   const hold = c.hold || {};
+  const library = useStore((s) => s.library) || [];
+  const loadLibrary = useStore((s) => s.loadLibrary);
+  const models = library.filter((m) => m.kind === 'set');
+  const pickHold = async (side, v) => {
+    if (!v) return setHold(side, null);
+    if (v === '__upload') { const a = await api.importModels?.('set'); await loadLibrary?.(); if (a?.[0]) setHold(side, { model: a[0].id, label: a[0].name }); return; }
+    if (v.startsWith('model:')) { const m = models.find((x) => x.id === v.slice(6)); return setHold(side, { model: v.slice(6), label: m?.name || '3D model' }); }
+    setHold(side, { item: v });
+  };
   const setHold = (side, v) => { const h = { ...hold }; if (v) h[side] = v; else delete h[side]; onChar({ hold: Object.keys(h).length ? h : undefined }); };
   const tweak = (side, patch) => setHold(side, { ...hold[side], ...patch });
   const rotOf = (side) => hold[side]?.rot || [0, 0, 0];
@@ -255,15 +267,17 @@ function CharTools({ shot, id, c, camPos, ready, onChar, onMove }) {
       <div className="row small" style={{ gap: 6, flexWrap: 'wrap' }}>
         <span className="muted">Holds</span>
         {['R', 'L'].map((side) => (
-          <select key={side} className="inp" style={{ width: 150, padding: '3px 6px' }} value={hold[side]?.item || ''} onChange={(e) => setHold(side, e.target.value ? { item: e.target.value } : null)} title={`Something in their ${side === 'R' ? 'right' : 'left'} hand`}>
+          <select key={side} className="inp" style={{ width: 150, padding: '3px 6px' }} value={hold[side]?.model ? 'model:' + hold[side].model : hold[side]?.item || ''} onChange={(e) => pickHold(side, e.target.value)} title={`Something in their ${side === 'R' ? 'right' : 'left'} hand`}>
             <option value="">{side === 'R' ? 'Right hand: empty' : 'Left hand: empty'}</option>
-            {HAND_PROPS.map((h) => <option key={h.id} value={h.id}>{`${side === 'R' ? 'Right' : 'Left'}: ${h.label}`}</option>)}
+            <optgroup label="Ready-made">{HAND_PROPS.map((h) => <option key={h.id} value={h.id}>{`${side === 'R' ? 'Right' : 'Left'}: ${h.label}`}</option>)}</optgroup>
+            {models.length > 0 && <optgroup label="My 3D models">{models.map((m) => <option key={m.id} value={'model:' + m.id}>{`${side === 'R' ? 'Right' : 'Left'}: ${m.name}`}</option>)}</optgroup>}
+            {api.importModels && <option value="__upload">Upload a 3D model from this computer...</option>}
           </select>
         ))}
       </div>
       {['R', 'L'].filter((side) => hold[side]).map((side) => (
         <div key={side} className="small" style={{ display: 'grid', gridTemplateColumns: 'auto 1fr 38px auto 1fr 38px', gap: '4px 6px', alignItems: 'center' }}>
-          <b style={{ gridColumn: '1 / 6' }}>{`${side === 'R' ? 'Right hand' : 'Left hand'}: ${HAND_PROPS.find((h) => h.id === hold[side].item)?.label || ''}`}</b>
+          <b style={{ gridColumn: '1 / 6' }}>{`${side === 'R' ? 'Right hand' : 'Left hand'}: ${hold[side].model ? hold[side].label || '3D model' : HAND_PROPS.find((h) => h.id === hold[side].item)?.label || ''}`}</b>
           <Btn sm kind="ghost danger" icon="trash" onClick={() => setHold(side, null)} title="Empty this hand" />
           {slider('Turn', 'Turn it around the fist', rotOf(side)[1], -180, 180, 5, (v) => tweak(side, { rot: [rotOf(side)[0], v, rotOf(side)[2]] }))}
           {slider('Tilt', 'Tilt it forward or back', rotOf(side)[0], -180, 180, 5, (v) => tweak(side, { rot: [v, rotOf(side)[1], rotOf(side)[2]] }))}
@@ -271,6 +285,58 @@ function CharTools({ shot, id, c, camPos, ready, onChar, onMove }) {
           {slider('Size', 'Make it bigger or smaller', hold[side].scale || 1, 0.3, 3, 0.05, (v) => tweak(side, { scale: v }), 'x')}
         </div>
       ))}
+    </div>
+  );
+}
+
+// Props in this shot: built-in blocks, your own 3D models (upload GLB / FBX / OBJ from the computer), then move them
+// in the 3D free view or with the sliders here
+function PropTools({ props, selId, onSelect, onAdd, onEdit, onDelete }) {
+  const library = useStore((s) => s.library) || [];
+  const loadLibrary = useStore((s) => s.loadLibrary);
+  const toast = useStore((s) => s.toast);
+  const models = library.filter((m) => m.kind === 'set');
+  const nameOf = (p) => p.label || (p.type === 'model' ? models.find((m) => m.id === p.modelId)?.name || '3D model' : PROP_TYPES.find((t) => t.id === p.type)?.label || p.type);
+  const add = async (v) => {
+    if (!v) return;
+    if (v === '__upload') {
+      const a = await api.importModels?.('set'); await loadLibrary?.();
+      for (const m of a || []) onAdd({ type: 'model', modelId: m.id, size: 1, label: m.name });
+      if (a?.length) toast(`${a.length === 1 ? a[0].name : `${a.length} models`} added. Drag it in the free view, or use the sliders.`, 'good');
+      return;
+    }
+    if (v.startsWith('model:')) { const m = models.find((x) => x.id === v.slice(6)); onAdd({ type: 'model', modelId: m.id, size: 1, label: m.name }); return; }
+    onAdd({ type: v });
+  };
+  const p = props.find((x) => x.id === selId);
+  const deg = (r) => Math.round(((((r || 0) * 180) / Math.PI + 540) % 360) - 180);
+  return (
+    <div className="col" style={{ gap: 6 }}>
+      <div className="chips" style={{ gap: 5, alignItems: 'center' }}>
+        <span className="small muted">Props:</span>
+        {props.map((x) => <button key={x.id} className={`chip ${x.id === selId ? 'on' : ''}`} style={{ padding: '2px 9px', fontSize: 12 }} onClick={() => onSelect(x.id === selId ? null : x.id)}>{nameOf(x)}</button>)}
+        <select className="inp" style={{ width: 170, padding: '3px 6px' }} value="" onChange={(e) => add(e.target.value)} title="Put a prop in this shot">
+          <option value="">+ Add a prop...</option>
+          {api.importModels && <option value="__upload">Upload a 3D model from this computer (GLB, FBX, OBJ)...</option>}
+          {models.length > 0 && <optgroup label="My 3D models">{models.map((m) => <option key={m.id} value={'model:' + m.id}>{m.name}</option>)}</optgroup>}
+          <optgroup label="Simple blocks">{PROP_TYPES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}</optgroup>
+        </select>
+      </div>
+      {p && (
+        <div className="card small" style={{ padding: 10, background: 'var(--panel2)', display: 'grid', gridTemplateColumns: 'auto 1fr 44px', gap: '5px 8px', alignItems: 'center' }}>
+          <b style={{ gridColumn: '1 / 3' }}>{nameOf(p)}</b>
+          <Btn sm kind="ghost danger" icon="trash" onClick={() => onDelete(p.id)} title="Take it out of the shot" />
+          <span className="muted">{p.type === 'model' ? 'Size' : 'Scale'}</span>
+          {p.type === 'model'
+            ? <input type="range" min="0.1" max="12" step="0.05" value={p.size || 1} onChange={(e) => onEdit(p.id, { size: Number(e.target.value) })} title="Its largest side, in metres" style={{ accentColor: 'var(--accent)' }} />
+            : <input type="range" min="0.2" max="5" step="0.05" value={p.scale || 1} onChange={(e) => onEdit(p.id, { scale: Number(e.target.value) })} style={{ accentColor: 'var(--accent)' }} />}
+          <span>{p.type === 'model' ? `${(p.size || 1).toFixed(2)} m` : `${(p.scale || 1).toFixed(2)}x`}</span>
+          <span className="muted">Turn</span>
+          <input type="range" min="-180" max="180" step="5" value={deg(p.rot)} onChange={(e) => onEdit(p.id, { rot: +((Number(e.target.value) * Math.PI) / 180).toFixed(4) })} style={{ accentColor: 'var(--accent)' }} />
+          <span>{deg(p.rot)}°</span>
+          <span className="dim" style={{ gridColumn: '1 / 4' }}>Drag it in the 3D free view to move it (click it first), or press F there to frame it.</span>
+        </div>
+      )}
     </div>
   );
 }
@@ -324,6 +390,8 @@ export default function DirectorView() {
   const [seedN, setSeedN] = useState(0);
   const [draft, setDraft] = useState(null);
   const [sel, setSel] = useState(null);
+  const [selProp, setSelProp] = useState(null);
+  useEffect(() => { if (sel) setSelProp(null); }, [sel]);
   const [mode, setMode] = useState('place');
   const [tab, setTab] = useState('size');
   const [t, setT] = useState(1);
@@ -371,6 +439,16 @@ export default function DirectorView() {
     return d2;
   };
   const noteOwn = () => { if (draft.setup === 'same' && !told.current) { told.current = true; toast('This shot now has its own blocking (New setup). The other shots keep theirs.', 'info'); } };
+  const editProps = (fn) => { noteOwn(); setDraft((dr) => { const d2 = toOwn(dr); d2.props = fn(clone(d2.props || L?.props || [])); return d2; }); };
+  const addProp = (p) => {
+    const tg = vshot.camera.start.target, cp = vshot.camera.start.pos;
+    const id = uid('pr');
+    // next to where the camera looks (to one side, so it doesn't hide the actors), so it shows up in the shot
+    const dx = tg[0] - cp[0], dz = tg[2] - cp[2], n = Math.hypot(dx, dz) || 1, side = (L?.props || []).length % 2 ? -1.3 : 1.3;
+    const x = +(tg[0] + (-dz / n) * side).toFixed(2), z = +(tg[2] + (dx / n) * side).toFixed(2);
+    editProps((ps) => [...ps, { id, x, z, rot: 0, scale: 1, ...p }]);
+    setSelProp(id);
+  };
   const editChar = (id, patch) => { noteOwn(); setDraft((dr) => { const d2 = toOwn(dr); d2.blocking[id] = { ...d2.blocking[id], ...patch }; return d2; }); };
   const editMove = (id, patch) => {
     noteOwn();
@@ -600,7 +678,7 @@ export default function DirectorView() {
                 <div className="col" style={{ gap: 8, minWidth: 0 }}>
                   <Segmented value={look3d} onChange={setLook3d} options={[{ id: 'live', label: 'Live camera', hint: 'Fly the camera in 3D and play the shot on a loop' }, { id: 'frames', label: 'Start and end frames' }]} />
                   {look3d === 'live' ? <LiveCamera project={P} shot={vshot} scene={scene} aspect={aspect} duration={draft.duration} lim={lim} onDuration={(v) => setField('duration', v)}
-                    poseId={posing} focusId={sel} onPose={(id, pose) => editChar(id, { pose })} onPick={(id) => setSel(id)} onCamera={(which, k) => setCamAbs(which, k)} onPlace={(chs) => { for (const [id, c] of Object.entries(chs)) { const o = L?.characters?.[id]; if (o && (Math.abs(o.x - c.x) > 0.01 || Math.abs(o.z - c.z) > 0.01 || Math.abs((o.rot || 0) - (c.rot || 0)) > 0.01)) editChar(id, { x: c.x, z: c.z, rot: c.rot }); } }} /> : <>
+                    poseId={posing} focusId={selProp || sel} onPose={(id, pose) => editChar(id, { pose })} onPick={(id) => setSel(id)} onCamera={(which, k) => setCamAbs(which, k)} onPickProp={(id) => setSelProp(id)} onPlace={(lay) => { const chs = lay.characters || {}; const moved = (lay.props || []).some((q) => { const o = (L?.props || []).find((x) => x.id === q.id); return o && (Math.abs(o.x - q.x) > 0.01 || Math.abs(o.z - q.z) > 0.01 || Math.abs((o.rot || 0) - (q.rot || 0)) > 0.01); }); if (moved) editProps(() => clone(lay.props)); for (const [id, c] of Object.entries(chs)) { const o = L?.characters?.[id]; if (o && (Math.abs(o.x - c.x) > 0.01 || Math.abs(o.z - c.z) > 0.01 || Math.abs((o.rot || 0) - (c.rot || 0)) > 0.01)) editChar(id, { x: c.x, z: c.z, rot: c.rot }); } }} /> : <>
                   <div className="frames2">
                     <Frame args={shotFrameArgs(P, vshot, 'start', 560)} label="Start" />
                     {moving ? <Frame args={shotFrameArgs(P, vshot, t >= 1 ? 'end' : t, 560)} label={t >= 1 ? 'End' : `At ${(t * vshot.duration).toFixed(1)}s`} /> : <div className="f empty small dim">Nothing moves: add a camera move, or switch the plan to Moves and drag someone</div>}
@@ -639,6 +717,7 @@ export default function DirectorView() {
                       return <button key={c.id} className={`chip ${on ? 'on' : ''}`} style={{ padding: '2px 9px', fontSize: 12, ...(on ? { color: c.color, borderColor: c.color, background: c.color + '1a' } : {}) }} onClick={() => toggleCast(c.id)} title={on ? 'Take them out of this shot' : 'Bring them into this shot'}>{on ? '' : '+ '}{titleCase(c.name)}</button>;
                     })}
                   </div>
+                  <PropTools props={L?.props || []} selId={selProp} onSelect={setSelProp} onAdd={addProp} onEdit={(id, patch) => editProps((ps) => ps.map((q) => (q.id === id ? { ...q, ...patch } : q)))} onDelete={(id) => { editProps((ps) => ps.filter((q) => q.id !== id)); setSelProp(null); }} />
                   {selC && (
                     <div className="card" style={{ padding: 10, background: 'var(--panel2)' }}>
                       <div className="row small" style={{ marginBottom: 4 }}><b className="grow" style={{ color: chars.find((c) => c.id === sel)?.color }}>{titleCase(chars.find((c) => c.id === sel)?.name || '')}</b></div>

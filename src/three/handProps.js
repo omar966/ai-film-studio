@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { buildCustom } from './shapes.js';
+import { getLoaded, loadModel, instantiate } from './models.js';
 
 // Things a character can hold. Each is built from simple shapes in a "grip" frame:
 // origin = the palm, +Y = straight out of the fist (forward when the arm hangs down), +Z = towards the elbow
@@ -22,20 +23,28 @@ export const HAND_PROPS = [
   { id: 'flowers', label: 'Flowers', rot: [90, 0, 0], parts: [{ shape: 'cylinder', size: [0.04, 0.25, 0.04], at: [0, -0.1, 0], color: '#3f6212' }, { shape: 'sphere', size: [0.2, 0.16, 0.2], at: [0, 0.13, 0], color: '#db2777' }] },
 ];
 export const handProp = (id) => HAND_PROPS.find((p) => p.id === id) || null;
-export const holdLabel = (h) => (h?.parts ? h.label || 'object' : handProp(h?.item)?.label || '');
+export const holdLabel = (h) => (h?.parts || h?.model ? h.label || 'object' : handProp(h?.item)?.label || '');
 
 const _e = new THREE.Vector3(), _w = new THREE.Vector3(), _a = new THREE.Vector3(), _f = new THREE.Vector3(), _s = new THREE.Vector3(), _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _r = new THREE.Quaternion(), _eu = new THREE.Euler();
-const sigOf = (h) => (h ? `${h.item}|${h.parts ? JSON.stringify(h.parts) : ''}` : '');
+const sigOf = (h) => (h ? `${h.item}|${h.model || ''}|${h.model ? !!getLoaded(h.model) : ''}|${h.parts ? JSON.stringify(h.parts) : ''}` : '');
+// one of your own 3D models in the hand: about 30 cm across at Size 1, centred on the palm
+function heldModel(id) {
+  const m = instantiate(id, { size: 0.3 }); if (!m) return null;
+  const g = new THREE.Group(); g.add(m);
+  const c = new THREE.Box3().setFromObject(m).getCenter(new THREE.Vector3()); m.position.sub(c);
+  return g;
+}
 
 // Make the meshes for what each hand holds (character group g, hold = { R, L })
-export function syncHeld(g, hold) {
+export function syncHeld(g, hold, onAsset) {
   const objs = g.userData.held || (g.userData.held = {});
   for (const side of ['R', 'L']) {
     const h = hold?.[side];
-    const want = h && (h.parts || handProp(h.item)) ? sigOf(h) : '';
+    if (h?.model && !getLoaded(h.model)) loadModel(h.model).then((r) => r && !r.error && onAsset?.());
+    const want = h && (h.parts || handProp(h.item) || (h.model && getLoaded(h.model))) ? sigOf(h) : '';
     if (objs[side] && objs[side].userData.sig !== want) { g.remove(objs[side]); delete objs[side]; }
     if (want && !objs[side]) {
-      const o = buildCustom(h.parts || handProp(h.item).parts);
+      const o = h.model ? heldModel(h.model) || new THREE.Group() : buildCustom(h.parts || handProp(h.item).parts);
       o.userData = { sig: want, heldBy: side };
       objs[side] = o; g.add(o);
     }
@@ -64,7 +73,7 @@ export function placeHeld(g) {
     _m.makeBasis(_s, _f, _a.clone().negate());
     _q.setFromRotationMatrix(_m);
     const h = o.userData.hold || {};
-    const base = h.parts ? [0, 0, 0] : handProp(h.item)?.rot || [0, 0, 0];
+    const base = h.parts ? [0, 0, 0] : h.model ? [90, 0, 0] : handProp(h.item)?.rot || [0, 0, 0];
     const rot = h.rot || [0, 0, 0];
     const D = Math.PI / 180;
     _r.setFromEuler(_eu.set(rot[0] * D, rot[1] * D, rot[2] * D, 'YXZ')).multiply(_q2.setFromEuler(_eu.set(base[0] * D, base[1] * D, base[2] * D, 'YXZ')));
