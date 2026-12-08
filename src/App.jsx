@@ -119,7 +119,7 @@ export default function App() {
   return (
     <div className="app">
       <div className="top">
-        <div className="brand"><div className="logo">AF</div>AI Film Studio</div>
+        <div className="brand"><div className="logo">RD</div>Raw Ai Director</div>
         <input className="projname" value={project.name} onChange={(e) => s.update((d) => { d.name = e.target.value; }, { history: false })} title="Project name" />
         {s.dirty && <span className="small dim">unsaved</span>}
         <Btn sm kind="ghost" icon="undo" onClick={s.undo} disabled={!s.past.length} title="Undo (Ctrl+Z)" />

@@ -1,4 +1,4 @@
-# AI Film Studio
+# Raw Ai Director
 
 A desktop app for directing AI films quickly and visually.
 
@@ -11,7 +11,7 @@ You import a script, answer a visual direction interview, and get a shot list wh
 ## Run it
 
 ### Windows: download and install
-**[⬇ Download AI Film Studio for Windows](https://github.com/omar966/ai-film-studio/releases/latest/download/AI-Film-Studio-Setup.exe)**
+**[⬇ Download Raw Ai Director for Windows](https://github.com/omar966/ai-film-studio/releases/latest/download/Raw-Ai-Director-Setup.exe)**
 
 This link always gives you the newest version. Run the installer once. After that the app **updates itself**: it checks for new versions when it starts and every few hours, downloads them in the background, and shows a *restart to update* button in the bottom bar. Your projects and settings are kept. Re-running the installer repairs or reinstalls the app; uninstall it from Windows Settings → Apps.
 

@@ -525,7 +525,7 @@ def write_glb(path, m, type_id):
     arm = len(nodes)
     nodes.append({'name': 'Armature', 'children': [bidx['Hips']]})
     gltf = {
-        'asset': {'version': '2.0', 'generator': 'AI Film Studio build_mannequins.py', 'copyright': 'Body from MakeHuman base mesh and targets (CC0)'},
+        'asset': {'version': '2.0', 'generator': 'Raw Ai Director build_mannequins.py', 'copyright': 'Body from MakeHuman base mesh and targets (CC0)'},
         'scene': 0, 'scenes': [{'nodes': [arm, mesh_node]}], 'nodes': nodes,
         'meshes': [{'name': f'mannequin-{type_id}', 'primitives': prims}], 'materials': materials,
         'skins': [{'joints': list(range(len(bones))), 'inverseBindMatrices': ibm_acc, 'skeleton': bidx['Hips']}],

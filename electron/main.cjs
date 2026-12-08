@@ -1,4 +1,4 @@
-// AI Film Studio: Electron main process
+// Raw Ai Director: Electron main process
 const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, safeStorage, session, systemPreferences } = require('electron');
 const path = require('path');
 const fs = require('fs');
@@ -8,6 +8,9 @@ const { execFileSync, execFile } = cp;
 const spawn = require('cross-spawn');
 let autoUpdater = null;
 try { ({ autoUpdater } = require('electron-updater')); } catch (_) { /* dev without updater */ }
+
+// The app was called AI Film Studio before 0.8.8: keep its settings, keys, 3D models and autosave in the same folder
+try { app.setPath('userData', path.join(app.getPath('appData'), 'AI Film Studio')); } catch (_) { /* default folder */ }
 
 const isWin = process.platform === 'win32';
 const isMac = process.platform === 'darwin';
@@ -58,7 +61,7 @@ let win;
 function createWindow() {
   win = new BrowserWindow({
     width: 1500, height: 940, minWidth: 1100, minHeight: 700,
-    backgroundColor: '#0d0f14', title: 'AI Film Studio', icon: path.join(__dirname, '..', 'build', 'icon.png'),
+    backgroundColor: '#0d0f14', title: 'Raw Ai Director', icon: path.join(__dirname, '..', 'build', 'icon.png'),
     autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false },
   });
@@ -210,7 +213,7 @@ ipcMain.handle('ai:cancel', (_e, jobId) => {
 ipcMain.handle('shell:terminal', (_e, command) => {
   try {
     if (isWin) {
-      cp.spawn('cmd.exe', ['/c', 'start', 'AI Film Studio', 'cmd.exe', '/k', command], { detached: true, windowsHide: false, shell: false }).unref();
+      cp.spawn('cmd.exe', ['/c', 'start', 'Raw Ai Director', 'cmd.exe', '/k', command], { detached: true, windowsHide: false, shell: false }).unref();
     } else if (isMac) {
       const esc = command.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
       execFile('osascript', ['-e', `tell application "Terminal" to do script "${esc}"`, '-e', 'tell application "Terminal" to activate']);
@@ -259,7 +262,7 @@ ipcMain.handle('file:readImages', (_e, paths) => (paths || []).filter((p) => fs.
 ipcMain.handle('project:save', async (_e, json, filePath) => {
   let target = filePath;
   if (!target) {
-    const r = await dialog.showSaveDialog(win, { title: 'Save project', defaultPath: 'My Film.afilm', filters: [{ name: 'AI Film Studio project', extensions: ['afilm'] }] });
+    const r = await dialog.showSaveDialog(win, { title: 'Save project', defaultPath: 'My Film.afilm', filters: [{ name: 'Raw Ai Director project', extensions: ['afilm'] }] });
     if (r.canceled || !r.filePath) return null;
     target = r.filePath;
   }
@@ -267,7 +270,7 @@ ipcMain.handle('project:save', async (_e, json, filePath) => {
   return target;
 });
 ipcMain.handle('project:open', async () => {
-  const r = await dialog.showOpenDialog(win, { title: 'Open project', properties: ['openFile'], filters: [{ name: 'AI Film Studio project', extensions: ['afilm', 'json'] }] });
+  const r = await dialog.showOpenDialog(win, { title: 'Open project', properties: ['openFile'], filters: [{ name: 'Raw Ai Director project', extensions: ['afilm', 'json'] }] });
   if (r.canceled || !r.filePaths[0]) return null;
   return { path: r.filePaths[0], json: fs.readFileSync(r.filePaths[0], 'utf8') };
 });

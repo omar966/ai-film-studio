@@ -1,7 +1,7 @@
 {
   "name": "ai-film-studio",
-  "productName": "AI Film Studio",
-  "version": "0.8.7",
+  "productName": "Raw Ai Director",
+  "version": "0.8.8",
   "description": "Script to shot list to 3D previz to AI video prompts.",
   "main": "electron/main.cjs",
   "type": "module",
@@ -17,7 +17,7 @@
   },
   "build": {
     "appId": "com.aifilmstudio.app",
-    "productName": "AI Film Studio",
+    "productName": "Raw Ai Director",
     "files": [
       "dist/**",
       "electron/**",
@@ -34,7 +34,7 @@
         "nsis"
       ],
       "icon": "build/icon.png",
-      "artifactName": "AI-Film-Studio-Setup.${ext}"
+      "artifactName": "Raw-Ai-Director-Setup.${ext}"
     },
     "mac": {
       "target": [
@@ -54,8 +54,8 @@
       "oneClick": true,
       "perMachine": false,
       "deleteAppDataOnUninstall": false,
-      "shortcutName": "AI Film Studio",
-      "artifactName": "AI-Film-Studio-Setup.${ext}"
+      "shortcutName": "Raw Ai Director",
+      "artifactName": "Raw-Ai-Director-Setup.${ext}"
     },
     "publish": [
       {
@@ -89,7 +89,7 @@
     "wait-on": "^9.0.0",
     "zustand": "^5.0.0"
   },
-  "author": "AI Film Studio",
+  "author": "Raw Ai Director",
   "repository": {
     "type": "git",
     "url": "https://github.com/omar966/ai-film-studio.git"

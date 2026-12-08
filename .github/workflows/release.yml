@@ -44,8 +44,8 @@ jobs:
         run: |
           V=${{ steps.ver.outputs.version }}
           gh release delete "v$V" --repo "$GITHUB_REPOSITORY" --yes 2>/dev/null || true
-          gh release create "v$V" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "AI Film Studio $V" \
-            --notes "Download and run **AI-Film-Studio-Setup.exe**. Installed copies update themselves."
+          gh release create "v$V" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" --title "Raw Ai Director $V" \
+            --notes "Download and run **Raw-Ai-Director-Setup.exe**. Installed copies update themselves."
       - name: Build installer and upload
         if: steps.ver.outputs.skip == 'false'
         run: npm run release:win
