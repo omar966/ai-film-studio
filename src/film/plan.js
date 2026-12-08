@@ -53,7 +53,7 @@ export function moveKeys(start, move, duration = 5) {
   const keys = [];
   if (dist <= 0.15) {
     // a change of pose in place (sits down, kneels, turns)
-    keys.push({ t: 0, x: start.x, z: start.z, rot: start.rot || 0, pose: startPose });
+    keys.push({ t: 0, x: start.x, z: start.z, rot: start.rot || 0, pose: start.pose && typeof start.pose === 'object' && start.pose.custom ? start.pose : startPose }); // a posed start stays posed
     keys.push({ t: 0.55, x: start.x, z: start.z, rot: endRot, pose: endPose });
     keys.push({ t: 1, x: start.x, z: start.z, rot: endRot, pose: endPose });
   } else {

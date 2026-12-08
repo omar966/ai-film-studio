@@ -1,7 +1,7 @@
 {
   "name": "ai-film-studio",
   "productName": "Raw Ai Director",
-  "version": "0.8.8",
+  "version": "0.8.9",
   "description": "Script to shot list to 3D previz to AI video prompts.",
   "main": "electron/main.cjs",
   "type": "module",

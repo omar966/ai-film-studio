@@ -846,20 +846,80 @@ Things they can hold in a hand: ${HAND_PROPS.map((h) => h.id).join(', ')}. Only 
 Return ONLY JSON: ${animate ? `{"start": ${poseShape}, "end": ${poseShape.slice(0, -1)}, "forward": 0, "left": 0, "turn": 0, "gait": "none"}, "hold": {}}
 end.forward / end.left: metres they travel (own forward and own left; negative = backwards / to their right), end.turn: degrees they turn to their own left (negative = right), end.gait: "walk", "run" or "none" (they stay in place).` : `${poseShape.slice(0, -1)}, "hold": {}}`}`;
   const r = await runAI(prompt, { title: `${animate ? 'Animate' : 'Pose'}: ${ch.name}`, json: true, images });
-  const mk = (x, fb) => {
-    if (!x || typeof x !== 'object') return null;
-    const ground = POSES.some((q) => q.id === x.ground) ? x.ground : typeof fb === 'string' ? fb : 'stand';
-    const out = { custom: validDirs(x.dirs, fb), ground, label: String(x.label || text).slice(0, 60) };
-    const tw = cleanTwist(x.twist); if (tw) out.twist = tw;
-    return out;
-  };
+  const hold = holdFrom(r.hold);
+  if (!animate) return { pose: poseFrom(r, cur || 'stand', text) || cur, hold };
+  const start = poseFrom(r.start, cur || 'stand', text) || cur;
+  return { pose: start, hold, end: endFrom(r.end, start, text) };
+}
+// a pose from the AI's JSON ({ label, ground, dirs, twist }), missing limbs taken from fb
+function poseFrom(x, fb, text) {
+  if (!x || typeof x !== 'object' || !x.dirs) return null;
+  const ground = POSES.some((q) => q.id === x.ground) ? x.ground : typeof fb === 'string' ? fb : fb?.ground || 'stand';
+  const out = { custom: validDirs(x.dirs, fb), ground, label: String(x.label || text).slice(0, 60) };
+  const tw = cleanTwist(x.twist); if (tw) out.twist = tw;
+  return out;
+}
+function holdFrom(h) {
   const hold = {};
-  for (const side of ['R', 'L']) { const id = String(r.hold?.[side] || '').toLowerCase(); if (HAND_PROPS.some((h) => h.id === id)) hold[side] = { item: id }; }
-  if (!animate) return { pose: mk(r, cur || 'stand') || cur, hold };
-  const start = mk(r.start, cur || 'stand') || cur;
-  const e = r.end || {};
-  const num = (v, lo, hi) => Math.max(lo, Math.min(hi, Number(v) || 0));
-  return { pose: start, hold, end: { pose: mk(e, start) || start, forward: num(e.forward, -15, 15), left: num(e.left, -15, 15), turn: num(e.turn, -180, 180), gait: ['walk', 'run'].includes(e.gait) ? e.gait : 'none' } };
+  for (const side of ['R', 'L']) { const id = String(h?.[side] || '').toLowerCase(); if (HAND_PROPS.some((x) => x.id === id)) hold[side] = { item: id }; }
+  return hold;
+}
+const clampN = (v, lo, hi) => Math.max(lo, Math.min(hi, Number(v) || 0));
+function endFrom(e, start, text) {
+  e = e || {};
+  return { pose: poseFrom(e, start, text) || start, forward: clampN(e.forward, -15, 15), left: clampN(e.left, -15, 15), turn: clampN(e.turn, -180, 180), gait: ['walk', 'run'].includes(e.gait) ? e.gait : 'none' };
+}
+
+// One command for the whole shot: "low angle close-up on Noor as she turns to the window, slow push in".
+// Returns { shot: { size, angle, movement, lens, duration, subjects: [ids] }, people: { id: { pose, hold, end } }, summary }:
+// only what the sentence asks for is set, everything else stays as it is.
+export async function aiShotCommand(shot, text, { people = [], prev = null, lim = { min: 4, max: 15 } } = {}) {
+  const poseShape = '{"label": "3-6 words", "ground": "stand", "dirs": {"spine": [x, y, z], "head": [...], "upperArmL": [...], "lowerArmL": [...], "upperArmR": [...], "lowerArmR": [...], "upperLegL": [...], "lowerLegL": [...], "upperLegR": [...], "lowerLegR": [...]}, "twist": {"head": 0}}';
+  const prompt = `You are the director's assistant on a film previsualisation. The director gives ONE instruction for the shot they are building; turn it into settings.
+INSTRUCTION: "${text}"
+THE MOMENT IN THE SCRIPT: ${shot.action || '-'}${(shot.dialogue || []).length ? `\nDIALOGUE: ${shot.dialogue.map((l) => `${l.speaker}: ${l.line}`).join(' / ')}` : ''}
+THE SHOT NOW: size ${shot.size}, angle ${shot.angle}, camera ${shot.movement}, lens ${shot.lens}mm, ${shot.duration}s, about ${(shot.subjects || []).map((id) => people.find((x) => x.id === id)?.name).filter(Boolean).join(', ') || 'nobody in particular'}.${prev ? `\nTHE SHOT BEFORE: ${prev.size} ${prev.angle} ${prev.movement}: ${prev.action || ''}` : ''}
+PEOPLE IN THE SET: ${people.map((x) => `${x.name}${x.inShot ? '' : ' (not in this shot yet)'}, now ${x.poseLabel}`).join('; ') || 'nobody'}.
+
+Shot sizes: ${SHOT_SIZES.map((x) => `${x.id} (${x.label})`).join(', ')}.
+Angles: ${ANGLES.map((x) => `${x.id} (${x.label})`).join(', ')}.
+Camera moves: ${MOVEMENTS.filter((x) => x.id !== 'keyframed').map((x) => x.id).join(', ')}.
+Lenses (mm): 14, 18, 24, 35, 50, 85, 135, 200. Length: ${lim.min} to ${lim.max} seconds.
+
+${POSE_RULES()}
+Things they can hold: ${HAND_PROPS.map((h) => h.id).join(', ')} ("hold": {"R": "phone"}, R = their right hand, L = left).
+
+Only fill in what the instruction asks for or clearly implies (a "close-up" sets the size, "from below" the angle, "slowly moves in" a push-in, "she turns to the window" a pose or an action for her). Leave everything else out (null), so it stays as it is.
+For a person: "pose" when they hold one position; "start" and "end" when they DO something during the shot (end.forward / end.left: metres they travel in their own forward / left, negative = back / right; end.turn: degrees to their own left, negative = right; end.gait "walk", "run" or "none"; end.to: the NAME of a person they end up next to, when the instruction says so: the app works out the distance, so then leave forward/left at 0).
+"subjects": who the shot is about, most important first (names as written above), only if the instruction says so.
+
+Return ONLY JSON:
+{"shot": {"size": null, "angle": null, "movement": null, "lens": null, "duration": null, "subjects": null},
+ "people": [{"name": "NAME", "pose": null, "start": null, "end": null, "hold": null}],
+ "summary": "one short line saying what you set"}
+A pose is ${poseShape}; "end" is a pose plus "forward", "left", "turn" and "gait".`;
+  const r = await runAI(prompt, { title: 'Direct the shot', json: true });
+  const sh = r.shot || {};
+  const out = { shot: {}, people: {}, summary: String(r.summary || '').slice(0, 160) };
+  if (SHOT_SIZES.some((x) => x.id === sh.size)) out.shot.size = sh.size;
+  if (ANGLES.some((x) => x.id === sh.angle)) out.shot.angle = sh.angle;
+  if (MOVEMENTS.some((x) => x.id === sh.movement && x.id !== 'keyframed')) out.shot.movement = sh.movement;
+  const LENS = [14, 18, 24, 35, 50, 85, 135, 200];
+  if (Number(sh.lens) > 0) out.shot.lens = LENS.reduce((a, b) => (Math.abs(b - sh.lens) < Math.abs(a - sh.lens) ? b : a));
+  if (Number(sh.duration) > 0) out.shot.duration = Math.round(clampN(sh.duration, lim.min, lim.max));
+  const byName = (n) => { const k = String(n || '').trim().toLowerCase(); return people.find((x) => x.name.toLowerCase() === k) || people.find((x) => k && (x.name.toLowerCase().includes(k) || k.includes(x.name.toLowerCase()))); };
+  if (Array.isArray(sh.subjects) && sh.subjects.length) { const ids = sh.subjects.map((n) => byName(n)?.id).filter(Boolean); if (ids.length) out.shot.subjects = [...new Set(ids)]; }
+  for (const pp of Array.isArray(r.people) ? r.people : []) {
+    const who = byName(pp?.name); if (!who) continue;
+    const cur = who.pose || 'stand';
+    const o = {};
+    const start = poseFrom(pp.start, cur, text) || poseFrom(pp.pose, cur, text);
+    if (start) o.pose = start;
+    if (pp.end && typeof pp.end === 'object') { o.end = endFrom(pp.end, start || cur, text); const to = byName(pp.end.to); if (to && to.id !== who.id) o.end.to = to.id; }
+    const hold = holdFrom(pp.hold); if (Object.keys(hold).length) o.hold = hold;
+    if (Object.keys(o).length) out.people[who.id] = o;
+  }
+  return out;
 }
 
 export async function aiInbetweens(shotId, charId, { note = '' } = {}) {

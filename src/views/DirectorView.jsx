@@ -24,7 +24,7 @@ import { PROP_TYPES } from '../film/vocab.js';
 import { uid } from '../script/parse.js';
 import { api } from '../api.js';
 import { deleteShot } from '../film/shotOps.js';
-import { aiBeatIdeas, aiDirectRemaining, runSequential, aiPoseFromWords } from '../ai/tasks.js';
+import { aiBeatIdeas, aiDirectRemaining, runSequential, aiPoseFromWords, aiShotCommand } from '../ai/tasks.js';
 import { aiReady } from '../ai/run.js';
 import { paintFrames, imageReady } from '../ai/media.js';
 import { titleCase } from '../export/promptBuilder.js';
@@ -494,6 +494,7 @@ export default function DirectorView() {
   const [mode, setMode] = useState('place');
   const [tab, setTab] = useState('size');
   const [side, setSide] = useState('block');
+  const [cmd, setCmd] = useState('');
   const [studio, setStudio] = useState(() => { try { return localStorage.getItem('afs.studioLayout') !== 'off'; } catch (_) { return true; } });
   const toggleStudio = () => setStudio((v) => { try { localStorage.setItem('afs.studioLayout', v ? 'off' : 'on'); } catch (_) { /* ok */ } return !v; });
   const [t, setT] = useState(1);
@@ -742,6 +743,63 @@ export default function DirectorView() {
   const moving = vshot && (vshot.anim || JSON.stringify(vshot.camera.start) !== JSON.stringify(vshot.camera.end));
   const sceneProg = progress.find((p) => p.id === scene?.id) || { total: 0, covered: 0 };
 
+  // One command for the whole shot: size, angle, camera move, lens, length, focus, and what each person does
+  const runCommand = async () => {
+    const text = cmd.trim();
+    if (!text) { toast('Say what the shot is, e.g. "low angle close-up on Noor as she turns to the window, slow push in"', 'info'); return; }
+    if (!ready) { toast('Connect an AI engine in Settings to direct in words', 'info'); return; }
+    setBusy('cmd');
+    try {
+      const people = chars.filter((c) => c.role !== 'extra' || L?.characters?.[c.id]).map((c) => ({ id: c.id, name: titleCase(c.name), inShot: !!L?.characters?.[c.id], pose: L?.characters?.[c.id]?.pose || 'stand', poseLabel: poseLabel(L?.characters?.[c.id]?.pose || 'stand') }));
+      const r = await aiShotCommand(vshot, text, { people, prev, lim });
+      const who = Object.keys(r.people);
+      for (const id of who) if (!L?.characters?.[id]) toggleCast(id); // bring them into the shot first
+      if (who.length) noteOwn();
+      setDraft((dr) => {
+        let d2 = { ...dr };
+        const sh = r.shot;
+        for (const k of ['size', 'angle', 'movement', 'lens', 'duration', 'subjects']) if (sh[k] != null) d2[k] = sh[k];
+        if ((sh.size || sh.angle) && d2.angle === 'ots' && sh.lens == null) d2.lens = OTS_LENS[d2.size] || d2.lens;
+        if (sh.size || sh.angle) d2.cam = undefined; else if (sh.movement && d2.cam) d2.cam = { start: d2.cam.start };
+        if (!who.length) return d2;
+        d2 = toOwn(d2);
+        for (const id of who) {
+          const o = r.people[id]; const c = d2.blocking[id]; if (!c) continue;
+          const patch = {};
+          if (o.pose) patch.pose = o.pose;
+          if (o.hold) patch.hold = { ...(c.hold || {}), ...o.hold };
+          d2.blocking[id] = { ...c, ...patch };
+          if (o.end) {
+            const rot = c.rot || 0, f = o.end.forward, l = o.end.left;
+            let x = c.x + f * Math.sin(rot) + l * Math.cos(rot), z = c.z + f * Math.cos(rot) - l * Math.sin(rot), rEnd = rot + (o.end.turn * Math.PI) / 180;
+            const T = o.end.to && (d2.blocking[o.end.to] || L?.characters?.[o.end.to]);
+            if (T) { // next to someone: stop about 0.9 m from them on the side they come from, facing them
+              let dx = c.x - T.x, dz = c.z - T.z; const d = Math.hypot(dx, dz) || 1; dx /= d; dz /= d;
+              if (!L?.characters?.[id] && d < 2.5) { // just brought in to walk up: start a few metres away so the walk shows
+                const far = 0.9 + Math.max(2.5, Math.hypot(f, l));
+                d2.blocking[id] = { ...d2.blocking[id], x: +(T.x + dx * far).toFixed(2), z: +(T.z + dz * far).toFixed(2), rot: +Math.atan2(-dx, -dz).toFixed(4) };
+              }
+              x = T.x + dx * 0.9; z = T.z + dz * 0.9; rEnd = Math.atan2(T.x - x, T.z - z);
+            }
+            d2.moves = { ...(d2.moves || {}), [id]: { x: +x.toFixed(2), z: +z.toFixed(2), rot: +rEnd.toFixed(4), pose: o.end.pose, gait: o.end.gait === 'run' ? 'run' : 'walk' } };
+          }
+          if (d2.keys?.[id] && (o.pose || o.end)) { const keys = { ...d2.keys }; delete keys[id]; d2.keys = keys; } // the new action replaces old pose keys
+        }
+        return d2;
+      });
+      setCmd('');
+      toast(r.summary || 'Done. Press Play to watch.', 'good');
+    } catch (e) { toast(e.message, 'error'); }
+    setBusy((b) => (b === 'cmd' ? null : b));
+  };
+  const commandBox = () => (
+    <div className="row" style={{ gap: 6, flexWrap: 'nowrap' }}>
+      <input className="inp grow" value={cmd} disabled={busy === 'cmd'} onChange={(e) => setCmd(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); runCommand(); } }}
+        placeholder={ready ? 'Direct it in one sentence: "low angle close-up on Noor as she turns to the window, slow push in"' : 'Connect an AI engine in Settings to direct the shot in one sentence'}
+        title="Camera, framing and what everyone does, in your own words. Enter to apply; Ctrl+Z undoes it." style={{ minWidth: 0, padding: '7px 10px' }} aria-label="Direct the shot in one sentence" />
+      <Btn icon="sparkle" kind="ai" disabled={!ready || busy === 'cmd'} onClick={runCommand} title="Apply it to the shot">{busy === 'cmd' ? 'Directing...' : 'Direct'}</Btn>
+    </div>
+  );
   const shotPanel = () => (
     <>
               <div>
@@ -901,6 +959,7 @@ export default function DirectorView() {
                     </div>
                   )}
                   </>}
+                  {commandBox()}
                   {studio && commitRow()}
                 </div>
                 <div className="col dirright" style={{ gap: 8, minWidth: 0 }}>

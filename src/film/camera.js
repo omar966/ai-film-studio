@@ -104,7 +104,7 @@ export function computeCamera(shot, layout, aspect = 16 / 9, heights = {}) {
   const camEye = ['MCU', 'CU', 'ECU', 'INS'].includes(size.id) ? targetY : Math.max(targetY, Math.min(1.55, targetY * 1.4));
 
   switch (shot.angle) {
-    case 'low': pos = add(target, add(mul(dir, dist * 0.94), v(0, 0.35 - targetY, 0))); break;
+    case 'low': pos = add(target, add(mul(dir, dist * 0.94), v(0, Math.max(0.35, targetY - dist * 0.94 * Math.tan(28 * DEG)) - targetY, 0))); break; // near the ground, but never looking up more than ~28° (close shots)
     case 'high': { const e = 35 * DEG; pos = add(target, add(mul(dir, dist * Math.cos(e)), v(0, dist * Math.sin(e), 0))); break; }
     case 'overhead': pos = add(target, add(mul(dir, 0.02), v(0, dist, 0))); break;
     case 'aerial': { const d2 = Math.max(dist * 1.4, 14); const e = 48 * DEG; pos = add(target, add(mul(dir, d2 * Math.cos(e)), v(0, d2 * Math.sin(e), 0))); break; }
