@@ -47,7 +47,74 @@ export function onPath(t, x, z) {
   return null;
 }
 
+// ---- hand sculpting and ground painting (the location editor)
+// Each layer is a square grid of n x n points over the middle `span` metres of the terrain:
+// sculpt = { n, span, h: base64 of Int16 centimetres added to the height }, paint = { n, span, m: base64 of Uint8 ground index (0 = the terrain's own ground) }.
+// While a brush stroke is running, the editor puts the working array in `live` instead.
+export const GROUND_IDS = Object.keys(GROUNDS);
+export const LAYER_N = 161, LAYER_SPAN = 80;
+const _dec = new Map();
+function decodeB64(b64, Type) {
+  const k = Type.name + b64.length + b64.slice(0, 64) + b64.slice(-64);
+  let hit = _dec.get(k);
+  if (hit && hit.src === b64) return hit.arr;
+  const bin = atob(b64); const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  const arr = new Type(u8.buffer);
+  if (_dec.size > 12) _dec.clear();
+  _dec.set(k, { src: b64, arr });
+  return arr;
+}
+export function encodeGrid(arr) {
+  const u8 = new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength);
+  let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+// the sculpt layer in metres (Float32Array, n*n) or null
+export function sculptOf(t) {
+  const S = t?.sculpt; if (!S) return null;
+  if (S.live) return S.live;
+  if (!S.h) return null;
+  const cm = decodeB64(S.h, Int16Array);
+  if (cm._m && cm._m.length === cm.length) return cm._m;
+  const m = new Float32Array(cm.length); for (let i = 0; i < cm.length; i++) m[i] = cm[i] / 100;
+  cm._m = m; return m;
+}
+export function paintOf(t) {
+  const P = t?.paint; if (!P) return null;
+  return P.live || (P.m ? decodeB64(P.m, Uint8Array) : null);
+}
+export const sculptToStore = (arr) => { const cm = new Int16Array(arr.length); for (let i = 0; i < arr.length; i++) cm[i] = Math.max(-32000, Math.min(32000, Math.round(arr[i] * 100))); return encodeGrid(cm); };
+// bilinear sample of a layer grid at world x, z (0 outside)
+function sampleGrid(arr, n, span, x, z) {
+  const gx = (x / span + 0.5) * (n - 1), gz = (z / span + 0.5) * (n - 1);
+  if (gx < 0 || gz < 0 || gx > n - 1 || gz > n - 1) return 0;
+  const i = Math.min(n - 2, Math.floor(gx)), j = Math.min(n - 2, Math.floor(gz)), fx = gx - i, fz = gz - j;
+  const a = arr[j * n + i], b = arr[j * n + i + 1], c = arr[(j + 1) * n + i], d = arr[(j + 1) * n + i + 1];
+  return a + (b - a) * fx + (c - a) * fz + (a - b - c + d) * fx * fz;
+}
+// the painted ground around x, z as [[groundId, weight], ...] (null if nothing is painted there)
+export function paintAt(t, x, z) {
+  const arr = paintOf(t); if (!arr) return null;
+  const { n = LAYER_N, span = LAYER_SPAN } = t.paint;
+  const gx = (x / span + 0.5) * (n - 1), gz = (z / span + 0.5) * (n - 1);
+  if (gx < 0 || gz < 0 || gx > n - 1 || gz > n - 1) return null;
+  const i = Math.min(n - 2, Math.floor(gx)), j = Math.min(n - 2, Math.floor(gz)), fx = gx - i, fz = gz - j;
+  const cells = [[arr[j * n + i], (1 - fx) * (1 - fz)], [arr[j * n + i + 1], fx * (1 - fz)], [arr[(j + 1) * n + i], (1 - fx) * fz], [arr[(j + 1) * n + i + 1], fx * fz]];
+  if (cells.every(([v]) => !v)) return null;
+  return cells.map(([v, w]) => [v ? GROUND_IDS[v - 1] || t.ground : t.ground, w]);
+}
+
 export function terrainHeight(t, x, z) {
+  if (!t) return 0;
+  return baseHeight(t, x, z) + sculptAt(t, x, z);
+}
+export function sculptAt(t, x, z) {
+  const arr = sculptOf(t); if (!arr) return 0;
+  return sampleGrid(arr, t.sculpt.n || LAYER_N, t.sculpt.span || LAYER_SPAN, x, z);
+}
+// the height from the terrain's features and roughness only (without hand sculpting)
+export function baseHeight(t, x, z) {
   if (!t) return 0;
   let h = 0, flat = 1;
   for (const f of t.features || []) {
@@ -83,38 +150,84 @@ export const waterLevel = (t) => { const w = (t?.features || []).find((f) => f.t
 // Build the terrain mesh (+ water) for the 3D world
 export function buildTerrain(t, look) {
   const g = new THREE.Group();
-  const size = Math.max(60, t.size || 160), seg = Math.min(220, Math.round(size * 1.2));
+  const size = Math.max(60, t.size || 160), seg = Math.min(t.sculpt || t.paint ? 280 : 220, Math.round(size * (t.sculpt || t.paint ? 1.75 : 1.2)));
   const geo = new THREE.PlaneGeometry(size, size, seg, seg);
   geo.rotateX(-Math.PI / 2);
   const pos = geo.attributes.position;
-  const ground = GROUNDS[t.ground] || GROUNDS.grass;
-  const cBase = new THREE.Color(ground.base), cAlt = new THREE.Color(ground.alt), cSteep = new THREE.Color(ground.steep);
-  const cPath = new THREE.Color(t.ground === 'asphalt' ? '#6d6f73' : '#9b8667'), cRoad = new THREE.Color('#34363a'), cSand = new THREE.Color('#cdb88f');
   const wl = waterLevel(t);
   const colors = new Float32Array(pos.count * 3);
   for (let i = 0; i < pos.count; i++) pos.setY(i, terrainHeight(t, pos.getX(i), pos.getZ(i)));
   geo.computeVertexNormals();
+  const colorAt = terrainVertexColor(t);
   const nrm = geo.attributes.normal, c = new THREE.Color();
   for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-    const steep = 1 - nrm.getY(i);
-    c.copy(cBase).lerp(cAlt, 0.5 + 0.5 * vnoise(x * 0.15, z * 0.15, 9));
-    c.lerp(cSteep, smooth(0.12, 0.45, steep));
-    if (wl != null && y < wl + 0.6) c.lerp(cSand, smooth(wl + 0.6, wl, y) * 0.8);
-    const p = onPath(t, x, z);
-    if (p) c.lerp(p === 'road' ? cRoad : cPath, 0.85);
+    colorAt(c, pos.getX(i), pos.getY(i), pos.getZ(i), 1 - nrm.getY(i));
     colors[i * 3] = c.r; colors[i * 3 + 1] = c.g; colors[i * 3 + 2] = c.b;
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, metalness: 0 }));
   mesh.receiveShadow = true; mesh.castShadow = true;
+  mesh.userData.terrain = { size, seg };
   g.add(mesh);
   if (wl != null) {
     const water = new THREE.Mesh(new THREE.PlaneGeometry(size * 1.5, size * 1.5), new THREE.MeshStandardMaterial({ color: '#24546e', roughness: 0.12, metalness: 0.2, transparent: true, opacity: 0.88 }));
-    water.rotation.x = -Math.PI / 2; water.position.y = wl; water.receiveShadow = true;
+    water.rotation.x = -Math.PI / 2; water.position.y = wl; water.receiveShadow = true; water.userData.noProject = true; water.userData.water = true;
     g.add(water);
   }
   return g;
+}
+
+// the full colour of a terrain vertex: ground type (painted or base), steep rock, wet sand by water, paths and roads
+export function terrainVertexColor(t) {
+  const cPath = new THREE.Color(t.ground === 'asphalt' ? '#6d6f73' : '#9b8667'), cRoad = new THREE.Color('#34363a'), cSand = new THREE.Color('#cdb88f');
+  const wl = waterLevel(t);
+  const geoColors = terrainColorer(t);
+  return (c, x, y, z, steep) => {
+    geoColors(c, x, z, steep);
+    if (wl != null && y < wl + 0.6) c.lerp(cSand, smooth(wl + 0.6, wl, y) * 0.8);
+    const p = onPath(t, x, z);
+    if (p) c.lerp(p === 'road' ? cRoad : cPath, 0.85);
+    return c;
+  };
+}
+
+// Re-shape part of a terrain mesh made by buildTerrain (while a brush stroke runs): heights, normals and colours in x0..x1, z0..z1
+export function refreshTerrainMesh(mesh, t, { x0, x1, z0, z1 }) {
+  const { size, seg } = mesh.userData.terrain || {}; if (!size) return;
+  const geo = mesh.geometry, pos = geo.attributes.position, nrm = geo.attributes.normal, col = geo.attributes.color;
+  const step = size / seg, N = seg + 1;
+  const I = (v) => Math.max(0, Math.min(seg, v));
+  const i0 = I(Math.floor((x0 + size / 2) / step) - 1), i1 = I(Math.ceil((x1 + size / 2) / step) + 1);
+  const j0 = I(Math.floor((z0 + size / 2) / step) - 1), j1 = I(Math.ceil((z1 + size / 2) / step) + 1);
+  for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) { const k = j * N + i; pos.setY(k, terrainHeight(t, pos.getX(k), pos.getZ(k))); }
+  const Y = (i, j) => pos.getY(I(j) * N + I(i));
+  const colorAt = terrainVertexColor(t), c = new THREE.Color(), v = new THREE.Vector3();
+  for (let j = Math.max(0, j0 - 1); j <= Math.min(seg, j1 + 1); j++) for (let i = Math.max(0, i0 - 1); i <= Math.min(seg, i1 + 1); i++) {
+    const k = j * N + i;
+    v.set(Y(i - 1, j) - Y(i + 1, j), 2 * step, Y(i, j - 1) - Y(i, j + 1)).normalize();
+    nrm.setXYZ(k, v.x, v.y, v.z);
+    if (col) { colorAt(c, pos.getX(k), pos.getY(k), pos.getZ(k), 1 - v.y); col.setXYZ(k, c.r, c.g, c.b); }
+  }
+  pos.needsUpdate = true; nrm.needsUpdate = true; if (col) col.needsUpdate = true;
+  geo.boundingSphere = null; geo.boundingBox = null;
+}
+
+// colour of the ground at x, z (base/alt variation, steep rock, painted ground types)
+const _ca = new THREE.Color(), _cb = new THREE.Color();
+const groundCol = (out, gid, x, z, steep) => {
+  const G = GROUNDS[gid] || GROUNDS.grass;
+  out.set(G.base).lerp(_cb.set(G.alt), 0.5 + 0.5 * vnoise(x * 0.15, z * 0.15, 9));
+  return out.lerp(_cb.set(G.steep), smooth(0.12, 0.45, steep));
+};
+export function terrainColorer(t) {
+  const base = GROUNDS[t.ground] ? t.ground : 'grass';
+  return (out, x, z, steep) => {
+    const pw = paintAt(t, x, z);
+    if (!pw) return groundCol(out, base, x, z, steep);
+    out.setRGB(0, 0, 0);
+    for (const [gid, w] of pw) if (w > 0) { groundCol(_ca, gid, x, z, steep); out.r += _ca.r * w; out.g += _ca.g * w; out.b += _ca.b * w; }
+    return out;
+  };
 }
 
 // Ready-made starting points
@@ -143,5 +256,8 @@ export function describeTerrain(t) {
     if (f.type === 'water') parts.push(`water at height ${f.level ?? -1} m`);
     if ((f.type === 'path' || f.type === 'road') && f.points?.length) parts.push(`a ${f.type} through ${f.points.map((p) => `(${p[0]}, ${p[1]})`).join(' to ')}`);
   }
+  if (sculptOf(t)) parts.push('parts of the ground are shaped by hand (mounds, banks, hollows)');
+  const pa = paintOf(t);
+  if (pa) { const used = new Set(); for (const v of pa) if (v) used.add(GROUND_IDS[v - 1]); if (used.size) parts.push(`patches of ${[...used].map((g) => (GROUNDS[g]?.label || g).toLowerCase()).join(', ')}`); }
   return parts.join('; ');
 }

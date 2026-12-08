@@ -1,7 +1,8 @@
 // Offscreen renderer for shot thumbnails and visual option galleries, plus frame analysis for prompts.
 import * as THREE from 'three';
 import { useEffect, useState } from 'react';
-import { World, applyKey } from './world.js';
+import { World, applyKey, liteJSON } from './world.js';
+import { preloadProjections } from './projection.js';
 import { lookById, aspectValue } from '../film/vocab.js';
 import { preload, modelIdsFor } from './models.js';
 import { poseById, poseLabel } from './rig.js';
@@ -35,6 +36,7 @@ export function renderFrame({ scene, layout, characters, look, aspect, key, widt
   world.setLighting(renderer, layout?.lighting, () => { cache.clear(); });
   applyKey(cam, key, aspect);
   cam.layers.set(0);
+  world.prepareProjection(renderer);
   renderer.render(world.scene, cam);
   const grade = look.grade && look.grade !== 'none' ? look.grade : look.mono ? 'grayscale(1) contrast(1.15)' : null;
   if (grade) {
@@ -72,10 +74,10 @@ function pump() {
   setTimeout(step, 0);
 }
 export function requestFrame(args) {
-  const key = JSON.stringify([args.scene?.intExt, args.scene?.time, args.layout, args.characters?.map((c) => [c.id, c.name, c.color, characterModel(c)]), args.look.id + (args.look.palette || []).join(''), args.aspect, args.key, args.width, args.set]);
+  const key = JSON.stringify([args.scene?.intExt, args.scene?.time, args.layout, args.characters?.map((c) => [c.id, c.name, c.color, characterModel(c)]), args.look.id + (args.look.palette || []).join(''), args.aspect, args.key, args.width, liteJSON(args.set)]);
   if (cache.has(key)) return Promise.resolve(cache.get(key));
   const bodies = (args.characters || []).filter((c) => args.layout?.characters?.[c.id]).map((c) => characterModel(c)).filter((m) => m.kind !== 'file').map((m) => m.body);
-  return Promise.all([preload(modelIdsFor(args)), preloadMannequins(bodies)]).then(() => new Promise((resolve) => {
+  return Promise.all([preload(modelIdsFor(args)), preloadMannequins(bodies), preloadProjections(args.set)]).then(() => new Promise((resolve) => {
     if (!pending.has(key)) { pending.set(key, []); queue.push({ key, args }); pump(); }
     pending.get(key).push(resolve);
   }));
@@ -130,7 +132,7 @@ export function shotFrameArgs(project, shot, which = 'start', width = 384, overr
 
 export function useFrame(args) {
   const [url, setUrl] = useState(null);
-  const sig = args ? JSON.stringify([args.layout, args.key, args.look?.id + (args.look?.palette || []).join(''), args.aspect, args.scene?.id, args.scene?.time, args.characters?.map((c) => [c.id, c.color, characterModel(c)]), args.width, args.set]) : '';
+  const sig = args ? JSON.stringify([args.layout, args.key, args.look?.id + (args.look?.palette || []).join(''), args.aspect, args.scene?.id, args.scene?.time, args.characters?.map((c) => [c.id, c.color, characterModel(c)]), args.width, liteJSON(args.set)]) : '';
   useEffect(() => {
     if (!args) return;
     let alive = true;

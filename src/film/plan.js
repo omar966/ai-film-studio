@@ -124,6 +124,16 @@ export function buildShot(project, scene, plan, prev = null) {
 // Without a hand-placed end, a still shot keeps the camera where it starts and a moving one keeps its automatic end.
 function placeCamera(shot, cam) {
   const c = shot.camera;
+  if (cam.performed?.length > 1) { // operated live: every recorded key, played evenly (the operator's own timing)
+    const ks = cam.performed.map(({ t, ...k }) => ({ t, ...k, roll: k.roll || 0 }));
+    const strip = ({ t, ...k }) => k;
+    c.start = strip(ks[0]); c.end = strip(ks[ks.length - 1]);
+    c.mid = ks.slice(1, -1);
+    c.easing = 'linear'; c.handheld = 0;
+    shot.lens = [14, 18, 24, 35, 50, 85, 135, 200].reduce((m, l) => (Math.abs(l - ks[0].lens) < Math.abs(m - ks[0].lens) ? l : m), 35); // for the shot's words; the keys keep the exact lens
+    shot.cameraByHand = true; shot.performed = true;
+    return shot;
+  }
   const key = (k, base) => ({ ...base, pos: k.pos.map(Number), target: k.target.map(Number) });
   const moving = JSON.stringify(c.start) !== JSON.stringify(c.end);
   if (cam.start) c.start = key(cam.start, c.start);

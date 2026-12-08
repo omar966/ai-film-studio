@@ -262,3 +262,17 @@ textarea.json { font-family: var(--mono); font-size: 12px; min-height: 420px; wh
 .dirgrid.studio .dirright .dirgal { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
 @media (max-width: 1100px) { .dirgrid.studio { grid-template-columns: 1fr; } .dirgrid.studio .dirleft, .dirgrid.studio .dirright { position: static; max-height: none; } }
 @media (max-width: 900px) { .director { grid-template-columns: 1fr; } .director .beats { position: static; max-height: 280px; } }
+
+/* 3D location editor */
+.loced { position: fixed; inset: 0; z-index: 6000; background: #05060a; display: flex; flex-direction: column; }
+.loced-top { padding: 8px 12px; gap: 6px; border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: nowrap; overflow-x: auto; }
+.loced-body { flex: 1; min-height: 0; gap: 0; align-items: stretch; flex-wrap: nowrap; }
+.loced-side { width: 270px; flex: none; padding: 12px; overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel); }
+.loced-side input[type=range] { width: 100%; }
+.loced-view { flex: 1; min-width: 0; position: relative; overflow: hidden; }
+.loced-help { position: absolute; left: 10px; bottom: 8px; color: #fff9; text-shadow: 0 1px 3px #000; pointer-events: none; }
+.edgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(72px, 1fr)); gap: 4px; }
+.edtile { background: var(--panel2, #1a1f2b); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 6px 4px; font-size: 12px; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 4px; text-align: center; overflow: hidden; }
+.edtile:hover { border-color: var(--line2); }
+.edtile.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.edtile .swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }

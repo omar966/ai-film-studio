@@ -22,6 +22,7 @@ import { reframe } from '../film/shotOps.js';
 import { aiReady, canSee } from '../ai/run.js';
 import { titleCase } from '../export/promptBuilder.js';
 import { uid } from '../script/parse.js';
+import { LocationEditor3D } from './LocationEditor3D.jsx';
 
 const FOOT = { table: [1.6, 0.9], chair: [0.5, 0.5], sofa: [2.1, 0.9], bed: [1.6, 2.1], door: [1.1, 0.12], window: [1.5, 0.1], wall: [4, 0.15], box: [0.8, 0.8], car: [4.2, 1.8], tree: [1.6, 1.6], lamp: [0.4, 0.4], pillar: [0.6, 0.6], counter: [2.4, 0.65], shelf: [1.2, 0.35], desk: [1.4, 0.7], bench: [1.8, 0.4], stairs: [1.2, 2.2], fence: [3.1, 0.1], railing: [3.1, 0.08], rock: [1.6, 1.2], tv: [1.2, 0.08], model: [1.5, 1.5] };
 
@@ -41,7 +42,7 @@ export function SetPreview({ location, width = 520, look, layout = null, viewKey
   const key = ext && !st.w
     ? { pos: [7.5, 8.5, 14], target: [0, 0.5, -2], lens: 16, roll: 0 } // wide lens, but inside the outdoor haze (starts ~18 m out)
     : { pos: [span * 0.55, span * 0.75, span * 0.95], target: [0, 0.6, -d * 0.08], lens: 24, roll: 0 };
-  const url = useFrame({ scene: { intExt: ext ? 'EXT' : 'INT', time: 'DAY', id: location.id }, layout: layout || { characters: {}, props: [] }, characters: project.bible.characters, look: look || lookById(project.direction.look), aspect, key: viewKey || (photo ? st.photoCam : key), width, set: { ...(location.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3 } : undefined, props: st.props || [], terrain: st.terrain || null, backdrop: location.backdrop || null, fog: fog ?? st.fog ?? 1 } });
+  const url = useFrame({ scene: { intExt: ext ? 'EXT' : 'INT', time: 'DAY', id: location.id }, layout: layout || { characters: {}, props: [] }, characters: project.bible.characters, look: look || lookById(project.direction.look), aspect, key: viewKey || (photo ? st.photoCam : key), width, set: { ...(location.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3 } : undefined, props: st.props || [], terrain: st.terrain || null, backdrop: location.backdrop || null, fog: fog ?? st.fog ?? 1, projectors: st.projectors?.length ? st.projectors : undefined } });
   return (
     <div style={{ position: 'relative' }}>
       {url ? <img src={url} alt="" style={{ width: '100%', display: 'block', borderRadius: 8, filter: phase ? 'blur(3px) brightness(0.45)' : 'none' }} /> : <div className="spin" />}
@@ -279,6 +280,7 @@ export function SetEditor({ location, onClose }) {
   const scenesHere = project.scenes.filter((s2) => s2.locationId === loc.id);
   const [mode, setMode] = useState('set');
   const [view, setView] = useState(loc.set?.photoCam ? 'compare' : 'overview');
+  const [in3d, setIn3d] = useState(false);
   const loadLibrary = useStore((s) => s.loadLibrary);
   useEffect(() => { loadLibrary(); }, []);
   const [sceneId, setSceneId] = useState(scenesHere[0]?.id || null);
@@ -325,6 +327,11 @@ export function SetEditor({ location, onClose }) {
   const scenes = project.scenes.filter((s) => s.locationId === loc.id);
   return (
     <Modal title={`3D set: ${titleCase(loc.name)}`} onClose={onClose} width={1180}>
+      {in3d && <LocationEditor3D locationId={loc.id} onClose={() => setIn3d(false)} />}
+      <div className="row card" style={{ marginBottom: 12, padding: '10px 12px', gap: 10 }}>
+        <Btn kind="primary" icon="expand" onClick={() => setIn3d(true)}>Edit in 3D</Btn>
+        <span className="small muted grow">Walk around the set in 3D: move and add pieces, sculpt and paint the ground, and project photos onto the set.</span>
+      </div>
       <div className="row" style={{ alignItems: 'flex-start', gap: 16, flexWrap: 'nowrap' }}>
         <div style={{ width: 560, flex: 'none' }}>
           {loc.refs?.length > 0 && !canSee() && <div className="card small" style={{ borderColor: 'var(--bad)', marginBottom: 8, padding: 10 }}>Your current AI engine can't see images, so it can't read the photos and the set will be guessed. Switch to Claude Code, Codex or Gemini CLI in the top bar.</div>}

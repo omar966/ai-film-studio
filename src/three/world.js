@@ -8,7 +8,10 @@ import { getLoaded, loadModel, instantiate } from './models.js';
 import { instantiateMannequin, loadMannequin, mannequinReady, mannequinFailed } from './mannequins.js';
 import { environmentFor, makeLight, placeLight } from './lighting.js';
 import { buildTerrain, terrainHeight } from './terrain.js';
+import { Projection } from './projection.js';
 
+// JSON for change checks, with long strings (images, sculpt grids) shortened
+export const liteJSON = (v) => JSON.stringify(v ?? null, (k, x) => (typeof x === 'string' && x.length > 200 ? `${x.length}:${x.slice(0, 48)}:${x.slice(-48)}` : k === 'live' ? undefined : x));
 export const LABEL_LAYER = 1;   // only the director view sees labels and gizmos
 const DEG = Math.PI / 180;
 
@@ -176,7 +179,7 @@ export class World {
     const setReady = set?.modelId ? !!getLoaded(set.modelId) : false;
     if (set?.modelId && !setReady) loadModel(set.modelId).then((r) => r && !r.error && this.onAsset?.());
     const propsReady = (set?.props || []).every((p) => p.type !== 'model' || getLoaded(p.modelId));
-    const sig = `${look.id}|${(look.palette || []).join('')}|${intExt}|${time}|${set?.modelId || ''}|${set?.size || ''}|${setReady}|${JSON.stringify(room)}|${JSON.stringify(set?.props || [])}|${propsReady}|${JSON.stringify(set?.terrain || null)}|${set?.yaw || 0}|${JSON.stringify(set?.offset || null)}|${set?.hideRoom ? 1 : 0}|${set?.fog ?? 1}|${set?.backdrop ? `${set.backdrop.keep3d ? 'k' : ''}${JSON.stringify(set.backdrop.cam || '')}${set.backdrop.mode}:${set.backdrop.dataUrl?.length}:${set.backdrop.dist || 0}:${set.backdrop.scale || 1}:${this.backdropTex.has(set.backdrop.dataUrl)}` : ''}`;
+    const sig = `${look.id}|${(look.palette || []).join('')}|${intExt}|${time}|${set?.modelId || ''}|${set?.size || ''}|${setReady}|${JSON.stringify(room)}|${JSON.stringify(set?.props || [])}|${propsReady}|${liteJSON(set?.terrain || null)}|${JSON.stringify((set?.projectors || []).map((q) => [q.id, q.cam, q.on, q.dataUrl?.length]))}|${set?.yaw || 0}|${JSON.stringify(set?.offset || null)}|${set?.hideRoom ? 1 : 0}|${set?.fog ?? 1}|${set?.backdrop ? `${set.backdrop.keep3d ? 'k' : ''}${JSON.stringify(set.backdrop.cam || '')}${set.backdrop.mode}:${set.backdrop.dataUrl?.length}:${set.backdrop.dist || 0}:${set.backdrop.scale || 1}:${this.backdropTex.has(set.backdrop.dataUrl)}` : ''}`;
     if (sig === this.sig) return;
     this.sig = sig;
     const tod = timeOfDay(time);
@@ -261,7 +264,8 @@ export class World {
     for (const p of set?.props || []) {
       let o = p.type === 'model' ? instantiate(p.modelId, { size: p.size || 1.5 }) : p.type === 'custom' ? buildCustom(p.parts) : makeProp(p.type, look.palette);
       if (p.type === 'model' && !o) { loadModel(p.modelId).then((r) => r && !r.error && this.onAsset?.()); continue; }
-      o.position.set(p.x, this.groundAt(p.x, p.z), p.z); o.rotation.y = p.rot || 0; if (p.type !== 'model') o.scale.setScalar(p.scale || 1);
+      o.position.set(p.x, this.groundAt(p.x, p.z) + (p.y || 0), p.z); o.rotation.y = p.rot || 0; if (p.type !== 'model') o.scale.setScalar(p.scale || 1);
+      o.userData.setPieceId = p.id;
       this.setGroup.add(o);
     }
     if (setReady) {
@@ -278,8 +282,14 @@ export class World {
       });
       this.scene.fog = null;
     }
+    // camera projection: photos / painted images thrown onto the set's surfaces from their cameras
+    this.proj = this.proj || new Projection();
+    if (!plate && this.proj.apply(this.setGroup, set?.projectors, () => this.onAsset?.())) this.scene.fog = null;
     this.palette = look.palette;
   }
+
+  // draw the projectors' depth maps (before rendering a frame)
+  prepareProjection(renderer) { this.proj?.prepare(renderer, this.scene); }
 
   // Scene lighting: environment (HDRI), how much of the look's default light to keep, and custom lights.
   setLighting(renderer, lighting = {}, onReady) {

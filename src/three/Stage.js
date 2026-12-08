@@ -12,6 +12,22 @@ import { setPose } from './world.js';
 
 const COLORS = { start: '#4ade80', end: '#f87171', other: '#8b93a7', mid: '#fbbf24', cur: '#f5b544' };
 
+// a recorded take (one sample per frame) -> n+1 evenly spaced camera keys
+function resampleTake(samples, n) {
+  const L = (a, b, f) => a + (b - a) * f;
+  const out = [];
+  let j = 0;
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    while (j < samples.length - 2 && samples[j + 1].t < t) j++;
+    const a = samples[j], b = samples[Math.min(samples.length - 1, j + 1)];
+    const f = b.t > a.t ? Math.max(0, Math.min(1, (t - a.t) / (b.t - a.t))) : 0;
+    const r = (v) => +v.toFixed(3);
+    out.push({ t: +t.toFixed(4), pos: a.pos.map((v, k) => r(L(v, b.pos[k], f))), target: a.target.map((v, k) => r(L(v, b.target[k], f))), lens: +L(a.lens, b.lens, f).toFixed(1), roll: +L(a.roll || 0, b.roll || 0, f).toFixed(2) });
+  }
+  return out;
+}
+
 function camModel(color, scale = 1) {
   const g = new THREE.Group();
   const m = new THREE.MeshStandardMaterial({ color, roughness: 0.4, metalness: 0.3, emissive: color, emissiveIntensity: 0.25 });
@@ -116,7 +132,7 @@ export class Stage {
     // moves the shot camera; off = the camera stays put and any move there takes you to the free view.
     this.keys = new Set(); this.hover = false; this.loop = false; this.lockCam = true; this.focusId = null; this._tween = null;
     this._onKeyDown = (e) => {
-      if (!this.hover || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (!this.hover || document.body.classList.contains('loced-open') || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || e.ctrlKey || e.metaKey || e.altKey) return;
       const k = e.key.toLowerCase();
       if (k === 'f') { e.preventDefault(); if (!e.repeat) this.frameSelected(); return; }
       // Blender-like keys: G move, R rotate, Space play, Delete removes the selected prop, Esc lets go
@@ -435,7 +451,7 @@ export class Stage {
       g.visible = this.tgtGizmo[k].visible = this.frustum[k].visible = vis;
     }
     this.midGroup.clear();
-    (cam.mid || []).forEach((k, i) => {
+    if ((cam.mid || []).length <= 8) (cam.mid || []).forEach((k, i) => {
       const g = camModel(COLORS.mid, 0.75);
       const tmp = new THREE.PerspectiveCamera(); applyKey(tmp, k, this.data.aspect);
       g.position.copy(tmp.position); g.quaternion.copy(tmp.quaternion);
@@ -455,7 +471,8 @@ export class Stage {
     }
     if (this.pathLine) { this.gizmos.remove(this.pathLine); this.pathLine.geometry.dispose(); }
     const pts = [];
-    for (let i = 0; i <= 30; i++) { const s = sampleCamera({ ...cam, handheld: 0 }, i / 30); pts.push(new THREE.Vector3(...s.pos)); }
+    const nPath = Math.max(30, (cam.mid || []).length * 2);
+    for (let i = 0; i <= nPath; i++) { const s = sampleCamera({ ...cam, handheld: 0 }, i / nPath); pts.push(new THREE.Vector3(...s.pos)); }
     this.pathLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineDashedMaterial({ color: '#fbbf24', dashSize: 0.15, gapSize: 0.08 }));
     this.pathLine.computeLineDistances();
     this.pathLine.visible = moving;
@@ -463,6 +480,105 @@ export class Stage {
   }
 
   // ----- modes
+  // ----- perform the camera: the shot plays in real time while the director operates the camera live
+  // (W A S D move, Q E down / up, drag the mouse to look, wheel to zoom, Shift faster; a gamepad works too).
+  // cb: { onState({ phase: 'count'|'rec', count, progress }), onDone(keys), onCancel() }
+  startPerform(cb = {}) {
+    if (!this.data || this.perf) return;
+    const k0 = sampleCamera({ ...this.data.cam, handheld: 0 }, 0);
+    const tmp = new THREE.PerspectiveCamera(); applyKey(tmp, k0, this.data.aspect);
+    const eu = new THREE.Euler().setFromQuaternion(tmp.quaternion, 'YXZ');
+    const dist = Math.max(1, Math.hypot(...k0.target.map((v, i) => v - k0.pos[i])));
+    this.perf = {
+      cb, phase: 'count', until: performance.now() + 3000, lastCount: 0, samples: [],
+      pos: new THREE.Vector3(...k0.pos), vel: new THREE.Vector3(), yaw: eu.y, pitch: eu.x, goalYaw: eu.y, goalPitch: eu.x, lens: k0.lens, goalLens: k0.lens, roll: k0.roll || 0, dist,
+      keys: new Set(), drag: null, prev: { main: this.main, loop: this.loop, orbit: this.orbit.enabled, lens: this.lensOrbit.enabled, tc: this.tc.enabled },
+    };
+    this.perf.key = { ...k0 };
+    this.main = 'camera'; this.orbit.enabled = false; this.lensOrbit.enabled = false; this.tc.enabled = false;
+    this.loop = false; this.playing = false; this.t = 0; this.scrub = null; this._lastT = -1;
+    const P = this.perf;
+    const mine = (k) => 'wasdqe'.includes(k) || k === 'shift' || k === 'escape' || k === ' ' || k.startsWith('arrow');
+    P.onKey = (e) => {
+      if (/INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
+      const k = e.key.toLowerCase(); if (!mine(k)) return;
+      e.preventDefault(); e.stopImmediatePropagation();
+      if (e.type === 'keyup') { P.keys.delete(k); return; }
+      if (k === 'escape') { this.stopPerform(false); return; }
+      P.keys.add(k);
+    };
+    P.onDown = (e) => { if (e.target !== this.canvas) return; e.preventDefault(); e.stopPropagation(); P.drag = { x: e.clientX, y: e.clientY }; this.canvas.setPointerCapture?.(e.pointerId); };
+    P.onMove = (e) => {
+      if (!P.drag) return;
+      const k = 0.0032 * Math.min(1, 35 / P.lens + 0.25); // finer at long lenses
+      P.goalYaw -= (e.clientX - P.drag.x) * k; P.goalPitch = Math.max(-1.45, Math.min(1.45, P.goalPitch - (e.clientY - P.drag.y) * k));
+      P.drag = { x: e.clientX, y: e.clientY };
+    };
+    P.onUp = () => { P.drag = null; };
+    P.onWheel = (e) => { e.preventDefault(); e.stopPropagation(); P.goalLens = Math.max(12, Math.min(135, P.goalLens * (e.deltaY < 0 ? 1.08 : 1 / 1.08))); };
+    window.addEventListener('keydown', P.onKey, true); window.addEventListener('keyup', P.onKey, true);
+    this.container.addEventListener('pointerdown', P.onDown, true);
+    window.addEventListener('pointermove', P.onMove); window.addEventListener('pointerup', P.onUp);
+    this.container.addEventListener('wheel', P.onWheel, { capture: true, passive: false });
+    cb.onState?.({ phase: 'count', count: 3 });
+  }
+  stopPerform(done) {
+    const P = this.perf; if (!P) return;
+    window.removeEventListener('keydown', P.onKey, true); window.removeEventListener('keyup', P.onKey, true);
+    this.container.removeEventListener('pointerdown', P.onDown, true);
+    window.removeEventListener('pointermove', P.onMove); window.removeEventListener('pointerup', P.onUp);
+    this.container.removeEventListener('wheel', P.onWheel, { capture: true });
+    this.perf = null;
+    this.playing = false; this.loop = P.prev.loop;
+    this.main = P.prev.main; this.orbit.enabled = P.prev.orbit; this.lensOrbit.enabled = P.prev.lens; this.tc.enabled = P.prev.tc;
+    if (done && P.samples.length > 1) {
+      const keys = resampleTake(P.samples, Math.round(Math.max(6, Math.min(90, (this.data?.shot?.duration || 5) * 6))));
+      P.cb.onDone?.(keys);
+    } else P.cb.onCancel?.();
+    this.t = 0; this._lastT = -1;
+  }
+  _performStep(dt) {
+    const P = this.perf; dt = Math.min(dt, 0.1);
+    // input: keys and the first gamepad
+    const gp = navigator.getGamepads?.()?.find((g) => g);
+    const dz = (v) => (Math.abs(v) < 0.15 ? 0 : v);
+    const fwd = new THREE.Vector3(Math.sin(P.yaw) * -1, 0, Math.cos(P.yaw) * -1); // the camera looks down -z at yaw 0
+    const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+    const want = new THREE.Vector3();
+    const has = (k) => P.keys.has(k);
+    if (has('w') || has('arrowup')) want.add(fwd); if (has('s') || has('arrowdown')) want.sub(fwd);
+    if (has('d') || has('arrowright')) want.add(right); if (has('a') || has('arrowleft')) want.sub(right);
+    if (has('e')) want.y += 1; if (has('q')) want.y -= 1;
+    if (gp) {
+      want.addScaledVector(right, dz(gp.axes[0] || 0)).addScaledVector(fwd, -dz(gp.axes[1] || 0));
+      want.y += (gp.buttons[7]?.value || 0) - (gp.buttons[6]?.value || 0);
+      P.goalYaw -= dz(gp.axes[2] || 0) * 1.6 * dt; P.goalPitch = Math.max(-1.45, Math.min(1.45, P.goalPitch - dz(gp.axes[3] || 0) * 1.2 * dt));
+      if (gp.buttons[5]?.pressed) P.goalLens = Math.min(135, P.goalLens * (1 + dt)); if (gp.buttons[4]?.pressed) P.goalLens = Math.max(12, P.goalLens / (1 + dt));
+    }
+    if (want.lengthSq() > 1) want.normalize();
+    want.multiplyScalar(has('shift') || gp?.buttons[0]?.pressed ? 4 : 1.4);
+    // weight: the camera speeds up and settles smoothly (like a dolly and a fluid head)
+    P.vel.lerp(want, 1 - Math.exp(-dt * 5));
+    P.pos.addScaledVector(P.vel, dt);
+    const ground = this.world.groundAt(P.pos.x, P.pos.z) + 0.15; if (P.pos.y < ground) P.pos.y = ground;
+    const s = 1 - Math.exp(-dt * 10);
+    P.yaw += (P.goalYaw - P.yaw) * s; P.pitch += (P.goalPitch - P.pitch) * s; P.lens += (P.goalLens - P.lens) * (1 - Math.exp(-dt * 6));
+    const dir = new THREE.Vector3(0, 0, -1).applyEuler(new THREE.Euler(P.pitch, P.yaw, 0, 'YXZ'));
+    const tgt = P.pos.clone().addScaledVector(dir, P.dist);
+    const r = (v) => +v.toFixed(3);
+    P.key = { pos: P.pos.toArray().map(r), target: tgt.toArray().map(r), lens: +P.lens.toFixed(1), roll: P.roll };
+    const now = performance.now();
+    if (P.phase === 'count') {
+      const n = Math.ceil((P.until - now) / 1000);
+      if (n !== P.lastCount) { P.lastCount = n; P.cb.onState?.({ phase: 'count', count: Math.max(0, n) }); }
+      if (now >= P.until) { P.phase = 'rec'; this.t = 0; this.playing = true; P.samples = [{ t: 0, ...P.key }]; P.cb.onState?.({ phase: 'rec', progress: 0 }); }
+      return;
+    }
+    P.samples.push({ t: Math.min(1, this.t), ...P.key });
+    if ((P._n = (P._n || 0) + 1) % 6 === 0) P.cb.onState?.({ phase: 'rec', progress: this.t });
+    if (!this.playing || this.t >= 1) this.stopPerform(true);
+  }
+
   setMain(m) {
     this.main = m;
     this.lensOrbit.enabled = m === 'camera' && this.lockCam;
@@ -727,6 +843,7 @@ export class Stage {
   _loop() {
     this.raf = requestAnimationFrame(this._loop);
     if (!this.data || !this.w) return;
+    if (document.body.classList.contains('loced-open')) { this.clock.getDelta(); return; } // paused under the location editor
     const dt = this.clock.getDelta();
     const cam = this.data.cam;
     const dur = Math.max(1, this.data.shot.duration || 5);
@@ -735,11 +852,13 @@ export class Stage {
       if (this.t >= 1) { if (this.loop) this.t = 0; else { this.t = 1; this.playing = false; this.cb.onEnded?.(); } }
       this.cb.onTime?.(this.t);
     }
-    if (this.keys.size && (this.main === 'director' || !this.playing)) this._fly(dt);
+    if (this.perf) this._performStep(dt);
+    else if (this.keys.size && (this.main === 'director' || !this.playing)) this._fly(dt);
     this._stepTween(dt);
     if (this.fkHandles) for (const m of Object.values(this.fkHandles)) m.quaternion.copy(this.dirCam.quaternion);
     let key;
-    if (this.autoKey && !this.playing) key = this._key('cur');
+    if (this.perf) key = this.perf.key;
+    else if (this.autoKey && !this.playing) key = this._key('cur');
     else if (this.playing || this.scrub !== null) key = sampleCamera(cam, this.t);
     else key = this._key(this.editKey) || cam.start;
     applyKey(this.shotCam, key, this.data.aspect);
@@ -752,6 +871,7 @@ export class Stage {
     const full = { x: 0, y: 0, w: this.w, h: this.h };
     const ins = this._insetRect();
     this.renderer.setScissorTest(false);
+    this.world.prepareProjection(this.renderer); // projector depth maps (only when the set or its images changed)
     this.renderer.setClearColor('#07080c'); this.renderer.clear();
     if (this.main === 'director') {
       this._renderView('director', full, '#0b0d12');

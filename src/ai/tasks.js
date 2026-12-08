@@ -664,7 +664,8 @@ Return ONLY JSON:
   }
   update((d) => {
     const L = d.bible.locations.find((x) => x.id === locationId);
-    L.set = { w: ext ? 0 : plan.w, d: ext ? 0 : plan.d, h: plan.h, area: ext ? { w: plan.w, d: plan.d } : undefined, props: plan.props, terrain: ext ? plan.terrain || { ground: 'grass', roughness: 0.3, features: [] } : null, photoCam: images.length ? plan.photoCam : null, photoRef: images.length ? refs[0].id : null, builtFrom: images.length, notes: r.notes || '', seen: images.length > 0 && canSee() };
+    const keepPj = (L.set?.projectors || []).map((pj) => (pj.label === 'Location photo' && images.length && plan.photoCam ? { ...pj, cam: plan.photoCam } : pj)); // projected pictures stay (the photo's own follows its new camera)
+    L.set = { w: ext ? 0 : plan.w, d: ext ? 0 : plan.d, h: plan.h, area: ext ? { w: plan.w, d: plan.d } : undefined, props: plan.props, terrain: ext ? plan.terrain || { ground: 'grass', roughness: 0.3, features: [] } : null, photoCam: images.length ? plan.photoCam : null, photoRef: images.length ? refs[0].id : null, builtFrom: images.length, notes: r.notes || '', seen: images.length > 0 && canSee(), ...(keepPj.length ? { projectors: keepPj } : {}) };
     if (r.description && !L.description) L.description = r.description;
   });
   // then look-and-fix: compare a render of the set with the photo and correct it

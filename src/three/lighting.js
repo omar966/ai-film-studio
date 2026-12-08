@@ -15,8 +15,8 @@ export const locationSet = (project, sceneId) => {
   const loc = project.bible.locations.find((l) => l.id === sc?.locationId);
   if (!loc) return null;
   const st = loc.set || {};
-  if (!loc.setModel && !st.props?.length && !st.w && !st.terrain) return null;
-  return { ...(loc.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3.2 } : undefined, props: st.props || [], terrain: st.terrain || null, backdrop: loc.backdrop || null, fog: st.fog ?? 1 };
+  if (!loc.setModel && !st.props?.length && !st.w && !st.terrain && !st.projectors?.length) return null;
+  return { ...(loc.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3.2 } : undefined, props: st.props || [], terrain: st.terrain || null, backdrop: loc.backdrop || null, fog: st.fog ?? 1, projectors: st.projectors?.length ? st.projectors : undefined };
 };
 // Ground height function for a scene's location (terrain), or null on flat ground
 export const groundFor = (project, sceneId) => { const t = locationSet(project, sceneId)?.terrain; return t ? (x, z) => terrainHeight(t, x, z) : null; };

@@ -240,3 +240,18 @@ Style: ${lookById(p.direction.look).prompt}. No people, no text, no borders.${re
   const k = await keepImage(out[0].dataUrl, `${loc.name} backdrop`);
   update((d) => { const l = d.bible.locations.find((x) => x.id === locationId); l.backdrop = { dataUrl: k.dataUrl, libId: k.libId, mode, source: 'ai', prompt }; });
 }
+
+// ---- paint a view of a location (for camera projection): the AI turns a grey 3D view of the set into a finished
+// picture of the place, matching the location photos; the editor then projects it back onto the set from that view
+export async function paintLocationView(locationId, previz, { note = '' } = {}) {
+  const p = getProject(); const loc = p.bible.locations.find((l) => l.id === locationId);
+  const refs = [previz, ...(loc.refs || []).slice(0, 5).map((r) => r.dataUrl)];
+  const prompt = `A photoreal picture of a film location, seen from exactly the camera of image 1.
+Image 1: a simple grey 3D model of the place from this camera: copy its camera angle, lens, horizon and the position, size and shape of every wall, object and slope exactly${refs.length > 1 ? `.\nImages 2-${refs.length}: photos of the real place: match its materials, colours, light and details` : ''}.
+The place: ${loc.name}. ${loc.description || ''}
+LOOK: ${lookById(p.direction.look).prompt}.
+${note ? `NOTE: ${note}\n` : ''}No people, no text, no borders. Keep every surface where it is in image 1, so the picture can be projected back onto the 3D model.`;
+  const out = await genImages(prompt, refs, '16:9', 1, `Painting a view of ${titleCase(loc.name)}`);
+  const k = await keepImage(out[0].dataUrl, `${loc.name} view`);
+  return k.dataUrl;
+}

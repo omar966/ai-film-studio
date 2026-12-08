@@ -16,6 +16,8 @@ import { shotLayout, isOwn, freeSpot } from '../film/setup.js';
 import { layoutAt } from '../film/anim.js';
 import { mergeBible, heuristicBible, ensureLayout } from '../film/breakdown.js';
 import { locationSet, sceneLighting } from '../three/lighting.js';
+import { LocationEditor3D } from '../components/LocationEditor3D.jsx';
+import { describeMove } from '../film/camera.js';
 import { Stage } from '../three/Stage.js';
 import { lookById } from '../film/vocab.js';
 import { POSES, toCustom, dirsOf, twistOf, mirrorPose, poseLabel } from '../three/rig.js';
@@ -106,12 +108,14 @@ function Idea({ project, scene, idea, prev, onUse }) {
 // The shot's camera in a live 3D view, like framing a camera in Blender: look through it and fly it (drag to orbit,
 // right-drag to slide, wheel to dolly, W A S D / Q E to fly), or look around the set and drag the camera gizmos.
 // Play loops the shot so you can watch the move while you adjust it.
-function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace, duration, lim, onDuration, poseId, onPose, onPick, onPickProp, onDeleteProp, focusId, painted, onPaint, paintBusy, canPaint, onPlayhead, seek, keyTimes = [] }) {
+function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPlace, duration, lim, onDuration, poseId, onPose, onPick, onPickProp, onDeleteProp, focusId, painted, onPaint, paintBusy, canPaint, onPlayhead, seek, keyTimes = [] }) {
   const [showPaint, setShowPaint] = useState(true);
+  const [editLoc, setEditLoc] = useState(false);
+  const [perf, setPerf] = useState(null); // performing the camera: { phase: 'count' | 'rec', count, progress }
   useEffect(() => { if (painted) setShowPaint(true); }, [painted]);
   const host = useRef(null);
   const stage = useRef(null);
-  const cbs = useRef({}); cbs.current = { onCamera, onPlace, onPose, onPick, onPickProp, onDeleteProp, onPlayhead, play: () => playRef.current?.() };
+  const cbs = useRef({}); cbs.current = { onCamera, onPerformed, onPlace, onPose, onPick, onPickProp, onDeleteProp, onPlayhead, play: () => playRef.current?.() };
   const lockRef = useRef(true), focusRef = useRef(focusId); focusRef.current = focusId;
   const [main, setMain] = useState('camera');
   const [key, setKey] = useState('start');
@@ -127,7 +131,7 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace, duration,
     else if (full && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
     else if (!full && document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
     if (!full) return;
-    const esc = (e) => { if (e.key === 'Escape') setFull(false); };
+    const esc = (e) => { if (e.key === 'Escape' && !document.body.classList.contains('loced-open')) setFull(false); };
     const left = () => { if (!window.api?.setFullScreen && !document.fullscreenElement) setFull(false); };
     window.addEventListener('keydown', esc); document.addEventListener('fullscreenchange', left);
     return () => { window.removeEventListener('keydown', esc); document.removeEventListener('fullscreenchange', left); };
@@ -209,7 +213,18 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPlace, duration,
         <div style={{ position: 'absolute', left: 10, bottom: 10, display: 'flex', gap: 6 }}>
           {onPaint && <Btn sm kind="ai" icon="image" disabled={!canPaint || paintBusy} onClick={onPaint} title={canPaint ? 'Paint this frame as it will look in the film: the 3D view, your characters and locations, the look you chose' : 'Add a key for an image model in Settings, Generation, to paint frames'}>{paintBusy ? 'Painting...' : painted ? 'Paint again' : 'Paint it'}</Btn>}
           {painted && <Btn sm kind={showPaint ? 'primary' : 'ghost'} icon="eye" onClick={() => setShowPaint((v) => !v)}>{showPaint ? 'Back to 3D' : 'Show painted'}</Btn>}
+          {!perf && <Btn sm kind="ghost" icon="camera" onClick={() => stage.current?.startPerform({ onState: setPerf, onDone: (keys) => { setPerf(null); cbs.current.onPerformed?.(keys); }, onCancel: () => setPerf(null) })} title="Operate the camera yourself while the shot plays: after a 3-second countdown, move with W A S D (Q E down and up, Shift faster), drag to look, wheel to zoom. A gamepad works too. The move you make becomes the shot's camera.">Perform camera</Btn>}
+          {scene?.locationId && <Btn sm kind="ghost" icon="map" onClick={() => setEditLoc(true)} title="Open the location in the 3D editor, starting from this camera: move and add pieces, sculpt the ground, project photos or a painted view">Edit location</Btn>}
         </div>
+        {perf && <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none', borderRadius: 10, boxShadow: perf.phase === 'rec' ? 'inset 0 0 0 3px #ef4444' : 'inset 0 0 0 3px #f5b544' }}>
+          {perf.phase === 'count' && <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: 72, fontWeight: 700, color: '#fff', textShadow: '0 2px 10px #000' }}>{perf.count || ''}</div>}
+          <div className="small" style={{ position: 'absolute', left: 12, top: 10, color: '#fff', textShadow: '0 1px 3px #000', display: 'flex', alignItems: 'center', gap: 6 }}>
+            {perf.phase === 'rec' ? <><span style={{ width: 10, height: 10, borderRadius: 5, background: '#ef4444' }} /><b>REC</b></> : <b>Get ready</b>}
+            <span>W A S D move · Q E down / up · drag to look · wheel to zoom · Shift faster · Esc cancels</span>
+          </div>
+          {perf.phase === 'rec' && <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 4, background: '#0006' }}><div style={{ width: `${Math.round((perf.progress || 0) * 100)}%`, height: '100%', background: '#ef4444' }} /></div>}
+        </div>}
+        {editLoc && <LocationEditor3D locationId={scene.locationId} startCam={stage.current?._key?.('cur') || shot.camera?.start} onClose={() => setEditLoc(false)} />}
       </div>
       <div className="row small" style={{ gap: 8 }} title="The playhead: drag to any moment of the shot. Posing someone here sets a pose key at this moment.">
         <span className="muted">Time</span>
@@ -597,6 +612,13 @@ export default function DirectorView() {
     cam[which] = { pos: [r3(k.pos[0]), r3(ground(k.pos[0], k.pos[2]) + hp), r3(k.pos[2])], target: [r3(k.target[0]), r3(ground(k.target[0], k.target[2]) + ht), r3(k.target[2])] };
     return { ...dr, cam };
   });
+  // a performed camera (recorded live while the shot played): every key, the move named from where it starts and ends
+  const performed = (keys) => {
+    const a = keys[0], b = keys[keys.length - 1];
+    const mv = describeMove({ start: a, end: b });
+    setDraft((dr) => ({ ...dr, cam: { start: { pos: a.pos, target: a.target }, end: { pos: b.pos, target: b.target }, performed: keys }, ...(MOVEMENTS.some((m) => m.id === mv) ? { movement: mv } : {}) }));
+    toast('Camera recorded. Play it back, or perform it again.', 'good');
+  };
   // from the live 3D camera: exact position and aim, no ground correction
   const setCamAbs = (which, k) => setDraft((dr) => {
     const cur = vshot.camera;
@@ -677,7 +699,7 @@ export default function DirectorView() {
   }, [draft]);
   useEffect(() => {
     const k = (e) => {
-      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z' || /INPUT|TEXTAREA/.test(document.activeElement?.tagName)) return;
+      if (!(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z' || /INPUT|TEXTAREA/.test(document.activeElement?.tagName) || document.body.classList.contains('loced-open')) return;
       const h = hist.current; const from = e.shiftKey ? h.future : h.past; const to = e.shiftKey ? h.past : h.future;
       if (!from.length) return; // nothing here: the project's own undo takes it
       e.preventDefault(); e.stopImmediatePropagation();
@@ -700,7 +722,7 @@ export default function DirectorView() {
   // keyboard: Ctrl+Enter = add shot and go on (Ctrl+Shift+Enter = add another angle), [ and ] = previous / next moment, 1-7 = shot size
   const keyRef = useRef(null);
   keyRef.current = (e) => {
-    if (!draft || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName)) return;
+    if (!draft || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName) || document.body.classList.contains('loced-open')) return; // not under the location editor
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); commit(e.shiftKey ? 'stay' : 'next'); return; }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.key === ']') { e.preventDefault(); nextBeat(); return; }
@@ -946,7 +968,7 @@ export default function DirectorView() {
                 <div className="col dirleft" style={{ gap: 8, minWidth: 0 }}>
                   <Segmented value={look3d} onChange={setLook3d} options={[{ id: 'live', label: 'Live camera', hint: 'Fly the camera in 3D and play the shot on a loop' }, { id: 'frames', label: 'Start and end frames' }]} />
                   {look3d === 'live' ? <LiveCamera project={P} shot={vshot} scene={scene} aspect={aspect} duration={draft.duration} lim={lim} onDuration={(v) => setField('duration', v)}
-                    poseId={posing} focusId={selProp || sel} onPlayhead={setPlayT} seek={seek} keyTimes={sel ? (draft.keys?.[sel] || []).map((k) => k.t) : []} painted={paintedNow} onPaint={paint} paintBusy={busy === 'paint'} canPaint={canPaint} onPose={(id, pose, at) => { if (at > 0.02) { const t = +at.toFixed(3); setPlayT(at); setDraft((dr) => ({ ...dr, keys: { ...(dr.keys || {}), [id]: [...(dr.keys?.[id] || []).filter((k) => Math.abs(k.t - t) > 0.02), { t, pose }].sort((a, b) => a.t - b.t) } })); } else editChar(id, { pose }); }} onPick={(id) => setSel(id)} onCamera={(which, k) => setCamAbs(which, k)} onPickProp={(id) => setSelProp(id)} onDeleteProp={(id) => { editProps((ps) => ps.filter((q) => q.id !== id)); setSelProp(null); }} onPlace={(lay) => { const chs = lay.characters || {}; const moved = (lay.props || []).some((q) => { const o = (L?.props || []).find((x) => x.id === q.id); return o && (Math.abs(o.x - q.x) > 0.01 || Math.abs(o.z - q.z) > 0.01 || Math.abs((o.rot || 0) - (q.rot || 0)) > 0.01); }); if (moved) editProps(() => clone(lay.props)); for (const [id, c] of Object.entries(chs)) { const o = L?.characters?.[id]; if (o && (Math.abs(o.x - c.x) > 0.01 || Math.abs(o.z - c.z) > 0.01 || Math.abs((o.rot || 0) - (c.rot || 0)) > 0.01)) editChar(id, { x: c.x, z: c.z, rot: c.rot }); } }} /> : <>
+                    poseId={posing} focusId={selProp || sel} onPlayhead={setPlayT} seek={seek} keyTimes={sel ? (draft.keys?.[sel] || []).map((k) => k.t) : []} painted={paintedNow} onPaint={paint} paintBusy={busy === 'paint'} canPaint={canPaint} onPose={(id, pose, at) => { if (at > 0.02) { const t = +at.toFixed(3); setPlayT(at); setDraft((dr) => ({ ...dr, keys: { ...(dr.keys || {}), [id]: [...(dr.keys?.[id] || []).filter((k) => Math.abs(k.t - t) > 0.02), { t, pose }].sort((a, b) => a.t - b.t) } })); } else editChar(id, { pose }); }} onPick={(id) => setSel(id)} onCamera={(which, k) => setCamAbs(which, k)} onPerformed={performed} onPickProp={(id) => setSelProp(id)} onDeleteProp={(id) => { editProps((ps) => ps.filter((q) => q.id !== id)); setSelProp(null); }} onPlace={(lay) => { const chs = lay.characters || {}; const moved = (lay.props || []).some((q) => { const o = (L?.props || []).find((x) => x.id === q.id); return o && (Math.abs(o.x - q.x) > 0.01 || Math.abs(o.z - q.z) > 0.01 || Math.abs((o.rot || 0) - (q.rot || 0)) > 0.01); }); if (moved) editProps(() => clone(lay.props)); for (const [id, c] of Object.entries(chs)) { const o = L?.characters?.[id]; if (o && (Math.abs(o.x - c.x) > 0.01 || Math.abs(o.z - c.z) > 0.01 || Math.abs((o.rot || 0) - (c.rot || 0)) > 0.01)) editChar(id, { x: c.x, z: c.z, rot: c.rot }); } }} /> : <>
                   <div className="frames2">
                     <Frame args={shotFrameArgs(P, vshot, 'start', 560)} label="Start" />
                     {moving ? <Frame args={shotFrameArgs(P, vshot, t >= 1 ? 'end' : t, 560)} label={t >= 1 ? 'End' : `At ${(t * vshot.duration).toFixed(1)}s`} /> : <div className="f empty small dim">Nothing moves: add a camera move, or switch the plan to Moves and drag someone</div>}
