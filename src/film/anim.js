@@ -26,7 +26,26 @@ export function sampleCameraKeys(cam, t) {
 // gentler ease for multi-key moves so the camera doesn't stop at every key
 const smoothThrough = (t) => 0.5 * t + 0.5 * ease(t);
 
-export const hasAnim = (shot) => Object.values(shot?.anim || {}).some((k) => k && k.length);
+export const hasAnim = (shot) => Object.values(shot?.anim || {}).some((k) => k && k.length) || Object.values(shot?.xkeys || {}).some((k) => k && k.length);
+
+// Size and height keys of a character in a shot: shot.xkeys[charId] = [{ t, scale?, y? }] (y = height in metres
+// for someone not held to the ground). Each value eases from key to key and holds before the first and after the last.
+export function sampleChannel(keys, t, field, base) {
+  const ks = (keys || []).filter((k) => k[field] != null).sort((a, b) => a.t - b.t);
+  if (!ks.length) return base;
+  if (t <= ks[0].t) return ks[0].t <= 0.02 || base == null ? ks[0][field] : lerp(base, ks[0][field], ease(t / ks[0].t));
+  if (t >= ks[ks.length - 1].t) return ks[ks.length - 1][field];
+  let i = 0; while (i < ks.length - 2 && t > ks[i + 1].t) i++;
+  const a = ks[i], b = ks[i + 1];
+  return lerp(a[field], b[field], ease((t - a.t) / Math.max(1e-6, b.t - a.t)));
+}
+const withChannels = (st, keys, t, base) => {
+  if (!keys?.length) return st;
+  const out = { ...st };
+  const sc = sampleChannel(keys, t, 'scale', base.scale ?? 1); if (sc != null) out.scale = sc;
+  if (base.free) { const y = sampleChannel(keys, t, 'y', base.y); if (y != null) out.y = y; }
+  return out;
+};
 
 // Character state at time t (normalised). Returns { x, z, rot, pose } where pose may be a blended { dirs }.
 export function sampleCharacter(base, keys, t, duration = 5) {
@@ -78,7 +97,7 @@ export function layoutAt(layout, shot, t = 0) {
   if (!layout) return layout;
   if (!hasAnim(shot)) return layout;
   const chars = {};
-  for (const [id, base] of Object.entries(layout.characters || {})) chars[id] = sampleCharacter(base, shot.anim?.[id], t, shot.duration);
+  for (const [id, base] of Object.entries(layout.characters || {})) chars[id] = withChannels(sampleCharacter(base, shot.anim?.[id], t, shot.duration), shot.xkeys?.[id], t, base);
   return { ...layout, characters: chars };
 }
 

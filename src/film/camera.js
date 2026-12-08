@@ -192,10 +192,11 @@ export function computeCamera(shot, layout, aspect = 16 / 9, heights = {}) {
   }
   // terrain: lift everything to the subjects' ground height, keep the camera above the ground
   const ga = layout.groundAt;
-  if (ga) {
+  if (ga || subs.some((s) => s.free && s.y != null)) {
     const pts = subs.length ? subs : [{ x: center[0], z: center[2] }];
-    const gy = pts.reduce((n, s) => n + ga(s.x, s.z), 0) / pts.length;
-    const lift = (k) => { k.pos = [k.pos[0], k.pos[1] + gy, k.pos[2]]; k.target = [k.target[0], k.target[1] + gy, k.target[2]]; const floor = ga(k.pos[0], k.pos[2]) + 0.35; if (k.pos[1] < floor) k.pos[1] = floor; return k; };
+    const g0 = (x, z) => (ga ? ga(x, z) : 0);
+    const gy = pts.reduce((n, s) => n + (s.free && s.y != null ? s.y : g0(s.x, s.z)), 0) / pts.length; // someone floating is framed where they are
+    const lift = (k) => { k.pos = [k.pos[0], k.pos[1] + gy, k.pos[2]]; k.target = [k.target[0], k.target[1] + gy, k.target[2]]; const floor = g0(k.pos[0], k.pos[2]) + 0.35; if (k.pos[1] < floor) k.pos[1] = floor; return k; };
     start = lift({ ...start }); end = lift({ ...end });
   }
   const fix = (k) => ({ pos: round3(k.pos), target: round3(k.target), lens: k.lens, roll: k.roll || 0 });

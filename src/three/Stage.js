@@ -726,7 +726,8 @@ export class Stage {
     const flatKinds = ['character', 'prop'].includes(this.selection.kind);
     this.tc.showX = rot ? false : true;
     this.tc.showZ = rot ? false : true;
-    this.tc.showY = rot ? true : !flatKinds;
+    const freeChar = this.selection.kind === 'character' && this.data?.layout?.characters?.[this.selection.id]?.free;
+    this.tc.showY = rot ? true : !flatKinds || !!freeChar; // someone not held to the ground can be lifted with the up arrow
   }
   _click(e) {
     if (!this._down || Math.hypot(e.clientX - this._down.x, e.clientY - this._down.y) > 4) return;
@@ -786,10 +787,12 @@ export class Stage {
       this._key(s.which).target = r3(obj.position);
       this._updateGizmos();
     } else if (s.kind === 'character') {
-      obj.position.y = 0;
-      this.data.layout.characters[s.id] = { ...this.data.layout.characters[s.id], x: +obj.position.x.toFixed(3), z: +obj.position.z.toFixed(3), rot: +obj.rotation.y.toFixed(4) };
+      const c = this.data.layout.characters[s.id];
+      const free = !!c?.free;
+      if (!free) obj.position.y = this.world.groundAt(obj.position.x, obj.position.z); // stays on the ground (it used to jump to height 0)
+      this.data.layout.characters[s.id] = { ...c, x: +obj.position.x.toFixed(3), z: +obj.position.z.toFixed(3), rot: +obj.rotation.y.toFixed(4), ...(free ? { y: +obj.position.y.toFixed(3) } : {}) };
     } else if (s.kind === 'prop') {
-      obj.position.y = 0;
+      obj.position.y = this.world.groundAt(obj.position.x, obj.position.z);
       const p = this.data.layout.props.find((p) => p.id === s.id);
       if (p) Object.assign(p, { x: +obj.position.x.toFixed(3), z: +obj.position.z.toFixed(3), rot: +obj.rotation.y.toFixed(4) });
     }
@@ -801,7 +804,7 @@ export class Stage {
     else if (s.kind === 'light') this.cb.onLightsChange?.(structuredClone(this.data.layout.lighting.lights));
     else if (s.kind === 'character' && (this.autoKey || this.data.shot.anim?.[s.id]?.length)) {
       const o = this.world.chars.get(s.id);
-      this.cb.onCharKey?.(s.id, this.t, { x: +o.position.x.toFixed(3), z: +o.position.z.toFixed(3), rot: +o.rotation.y.toFixed(4) });
+      this.cb.onCharKey?.(s.id, this.t, { x: +o.position.x.toFixed(3), z: +o.position.z.toFixed(3), rot: +o.rotation.y.toFixed(4), ...(this.data.layout.characters[s.id]?.free ? { y: +o.position.y.toFixed(3) } : {}) });
     } else this.cb.onLayoutChange?.(structuredClone(this.data.layout));
   }
   _commitCamera(which) { const k = this._key(which); if (k) this.cb.onCameraChange?.(which, structuredClone(k), this.t); }

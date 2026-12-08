@@ -5,7 +5,7 @@
 import { terrainHeight } from '../three/terrain.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore, update } from '../store.js';
-import { Btn, Empty, Icon, Segmented } from '../components/ui.jsx';
+import { Btn, Empty, Icon, NameField, Segmented } from '../components/ui.jsx';
 import { PlanEdit } from '../components/PlanEdit.jsx';
 import { MovementIcon } from '../components/Diagrams.jsx';
 import { SHOT_SIZES, ANGLES, MOVEMENTS, LENSES, lensFeel, aspectValue } from '../film/vocab.js';
@@ -14,7 +14,7 @@ import { sceneBeats, beatCoverage, shotBeforeBeat, draftForBeat } from '../film/
 import { buildShot, startBlocking, addPlannedShot, frameShot, withPlanScene, seatFor } from '../film/plan.js';
 import { shotLayout, isOwn, freeSpot } from '../film/setup.js';
 import { layoutAt } from '../film/anim.js';
-import { mergeBible, heuristicBible, ensureLayout } from '../film/breakdown.js';
+import { mergeBible, heuristicBible, ensureLayout, newCharacter, renameCharacter } from '../film/breakdown.js';
 import { locationSet, sceneLighting } from '../three/lighting.js';
 import { LocationEditor3D } from '../components/LocationEditor3D.jsx';
 import { describeMove } from '../film/camera.js';
@@ -504,6 +504,7 @@ export default function DirectorView() {
   const [selProp, setSelProp] = useState(null);
   const [playT, setPlayT] = useState(0);
   const [seek, setSeek] = useState(null);
+  const [newName, setNewName] = useState(null); // adding a new character on the spot
   useEffect(() => { setPlayT(0); setSeek({ t: 0, n: Date.now() }); }, [beatI, sceneId]);
   useEffect(() => { if (sel) setSelProp(null); }, [sel]);
   const [mode, setMode] = useState('place');
@@ -574,6 +575,18 @@ export default function DirectorView() {
     setDraft((dr) => ({ ...dr, keys: { ...(dr.keys || {}), [id]: [...(dr.keys?.[id] || []).filter((k) => Math.abs(k.t - t) > 0.02), { t, pose }].sort((a, b) => a.t - b.t) } }));
   };
   const dropKey = (id, t) => setDraft((dr) => { const ks = (dr.keys?.[id] || []).filter((k) => k.t !== t); const keys = { ...(dr.keys || {}) }; if (ks.length) keys[id] = ks; else delete keys[id]; return { ...dr, keys }; });
+  // size and height at the playhead: at the start of the shot they set the person; later they become a key at that moment
+  const xKeyHere = (id, field, v) => {
+    if (playT <= 0.02) { editChar(id, { [field]: v }); return; }
+    const t = +playT.toFixed(3);
+    setDraft((dr) => {
+      const ks = (dr.xkeys?.[id] || []).map((k) => ({ ...k }));
+      const k = ks.find((q) => Math.abs(q.t - t) <= 0.02);
+      if (k) k[field] = v; else ks.push({ t, [field]: v });
+      return { ...dr, xkeys: { ...(dr.xkeys || {}), [id]: ks.sort((a, b) => a.t - b.t) } };
+    });
+  };
+  const dropXKey = (id, t) => setDraft((dr) => { const ks = (dr.xkeys?.[id] || []).filter((k) => k.t !== t); const xkeys = { ...(dr.xkeys || {}) }; if (ks.length) xkeys[id] = ks; else delete xkeys[id]; return { ...dr, xkeys }; });
   const editChar = (id, patch) => { noteOwn(); setDraft((dr) => { const d2 = toOwn(dr); d2.blocking[id] = { ...d2.blocking[id], ...patch }; return d2; }); };
   const editMove = (id, patch) => {
     noteOwn();
@@ -968,7 +981,7 @@ export default function DirectorView() {
                 <div className="col dirleft" style={{ gap: 8, minWidth: 0 }}>
                   <Segmented value={look3d} onChange={setLook3d} options={[{ id: 'live', label: 'Live camera', hint: 'Fly the camera in 3D and play the shot on a loop' }, { id: 'frames', label: 'Start and end frames' }]} />
                   {look3d === 'live' ? <LiveCamera project={P} shot={vshot} scene={scene} aspect={aspect} duration={draft.duration} lim={lim} onDuration={(v) => setField('duration', v)}
-                    poseId={posing} focusId={selProp || sel} onPlayhead={setPlayT} seek={seek} keyTimes={sel ? (draft.keys?.[sel] || []).map((k) => k.t) : []} painted={paintedNow} onPaint={paint} paintBusy={busy === 'paint'} canPaint={canPaint} onPose={(id, pose, at) => { if (at > 0.02) { const t = +at.toFixed(3); setPlayT(at); setDraft((dr) => ({ ...dr, keys: { ...(dr.keys || {}), [id]: [...(dr.keys?.[id] || []).filter((k) => Math.abs(k.t - t) > 0.02), { t, pose }].sort((a, b) => a.t - b.t) } })); } else editChar(id, { pose }); }} onPick={(id) => setSel(id)} onCamera={(which, k) => setCamAbs(which, k)} onPerformed={performed} onPickProp={(id) => setSelProp(id)} onDeleteProp={(id) => { editProps((ps) => ps.filter((q) => q.id !== id)); setSelProp(null); }} onPlace={(lay) => { const chs = lay.characters || {}; const moved = (lay.props || []).some((q) => { const o = (L?.props || []).find((x) => x.id === q.id); return o && (Math.abs(o.x - q.x) > 0.01 || Math.abs(o.z - q.z) > 0.01 || Math.abs((o.rot || 0) - (q.rot || 0)) > 0.01); }); if (moved) editProps(() => clone(lay.props)); for (const [id, c] of Object.entries(chs)) { const o = L?.characters?.[id]; if (o && (Math.abs(o.x - c.x) > 0.01 || Math.abs(o.z - c.z) > 0.01 || Math.abs((o.rot || 0) - (c.rot || 0)) > 0.01)) editChar(id, { x: c.x, z: c.z, rot: c.rot }); } }} /> : <>
+                    poseId={posing} focusId={selProp || sel} onPlayhead={setPlayT} seek={seek} keyTimes={sel ? [...(draft.keys?.[sel] || []), ...(draft.xkeys?.[sel] || [])].map((k) => k.t) : []} painted={paintedNow} onPaint={paint} paintBusy={busy === 'paint'} canPaint={canPaint} onPose={(id, pose, at) => { if (at > 0.02) { const t = +at.toFixed(3); setPlayT(at); setDraft((dr) => ({ ...dr, keys: { ...(dr.keys || {}), [id]: [...(dr.keys?.[id] || []).filter((k) => Math.abs(k.t - t) > 0.02), { t, pose }].sort((a, b) => a.t - b.t) } })); } else editChar(id, { pose }); }} onPick={(id) => setSel(id)} onCamera={(which, k) => setCamAbs(which, k)} onPerformed={performed} onPickProp={(id) => setSelProp(id)} onDeleteProp={(id) => { editProps((ps) => ps.filter((q) => q.id !== id)); setSelProp(null); }} onPlace={(lay) => { const chs = lay.characters || {}; const moved = (lay.props || []).some((q) => { const o = (L?.props || []).find((x) => x.id === q.id); return o && (Math.abs(o.x - q.x) > 0.01 || Math.abs(o.z - q.z) > 0.01 || Math.abs((o.rot || 0) - (q.rot || 0)) > 0.01); }); if (moved) editProps(() => clone(lay.props)); for (const [id, c] of Object.entries(chs)) { const o = L?.characters?.[id]; if (o && (Math.abs(o.x - c.x) > 0.01 || Math.abs(o.z - c.z) > 0.01 || Math.abs((o.rot || 0) - (c.rot || 0)) > 0.01 || (o.free && Math.abs((o.y ?? 0) - (c.y ?? 0)) > 0.01))) editChar(id, { x: c.x, z: c.z, rot: c.rot, ...(o.free && c.y != null ? { y: c.y } : {}) }); } }} /> : <>
                   <div className="frames2">
                     <Frame args={shotFrameArgs(P, vshot, 'start', 560)} label="Start" />
                     {moving ? <Frame args={shotFrameArgs(P, vshot, t >= 1 ? 'end' : t, 560)} label={t >= 1 ? 'End' : `At ${(t * vshot.duration).toFixed(1)}s`} /> : <div className="f empty small dim">Nothing moves: add a camera move, or switch the plan to Moves and drag someone</div>}
@@ -1010,11 +1023,14 @@ export default function DirectorView() {
                       const on = !!L?.characters?.[c.id];
                       return <button key={c.id} className={`chip ${on ? 'on' : ''}`} style={{ padding: '2px 9px', fontSize: 12, ...(on ? { color: c.color, borderColor: c.color, background: c.color + '1a' } : {}) }} onClick={() => toggleCast(c.id)} title={on ? 'Take them out of this shot' : 'Bring them into this shot'}>{on ? '' : '+ '}{titleCase(c.name)}</button>;
                     })}
+                    {newName === null
+                      ? <button className="chip" style={{ padding: '2px 9px', fontSize: 12 }} onClick={() => setNewName('')} title="Add a new character or extra to the film and bring them into this shot">+ New</button>
+                      : <input className="inp" autoFocus placeholder="Name, e.g. WAITER" value={newName} style={{ width: 150, padding: '2px 6px', fontSize: 12 }} onChange={(e) => setNewName(e.target.value)} onBlur={() => { if (!newName.trim()) setNewName(null); }} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); setNewName(null); } if (e.key === 'Enter' && newName.trim()) { let nid = null; update((d) => { nid = newCharacter(d, newName); }); setNewName(null); if (nid && !L?.characters?.[nid]) toggleCast(nid); setSel(nid); toast(`${titleCase(newName.trim())} added. Click the name to rename.`, 'good'); } }} />}
                   </div>
                   <PropTools props={L?.props || []} selId={selProp} onSelect={setSelProp} onAdd={addProp} onEdit={(id, patch) => editProps((ps) => ps.map((q) => (q.id === id ? { ...q, ...patch } : q)))} onDelete={(id) => { editProps((ps) => ps.filter((q) => q.id !== id)); setSelProp(null); }} />
                   {selC && (
                     <div className="card" style={{ padding: 10, background: 'var(--panel2)' }}>
-                      <div className="row small" style={{ marginBottom: 4 }}><b className="grow" style={{ color: chars.find((c) => c.id === sel)?.color }}>{titleCase(chars.find((c) => c.id === sel)?.name || '')}</b></div>
+                      <div className="row small" style={{ marginBottom: 4 }}><b className="grow" style={{ color: chars.find((c) => c.id === sel)?.color, minWidth: 0 }}><NameField value={titleCase(chars.find((c) => c.id === sel)?.name || '')} title="Rename (everywhere in the film; the old name still matches the script)" onRename={(n) => update((d) => renameCharacter(d, sel, n))} /></b></div>
                       <div className="row small" style={{ gap: 4 }}>
                         <span className="muted grow">Starts</span>
                         {faceChips(selC, (rot) => editChar(sel, { rot }), false)}
@@ -1024,10 +1040,32 @@ export default function DirectorView() {
                       <div className="row small" style={{ gap: 6, marginBottom: 8 }}>
                         <Btn sm kind={posing === sel ? 'primary' : undefined} icon="user" onClick={() => { if (posing === sel) setPosing(null); else { setLook3d('live'); setPosing(sel); } }} title="Drag their hands, feet, head and chest in the live 3D view">{posing === sel ? 'Done posing' : 'Pose by hand'}</Btn>
                         {!selM && <Btn sm icon="play" onClick={() => { const r = selC.rot || 0; setMode('move'); editMove(sel, { x: +(selC.x + Math.sin(r) * 1.5).toFixed(2), z: +(selC.z + Math.cos(r) * 1.5).toFixed(2) }); }} title="They walk 1.5 m forward during the shot; drag the end marker on the plan to change where they go">Animate: walk</Btn>}
-                        <span className="muted">Size</span>
-                        <input type="range" min="0.3" max="3" step="0.05" value={selC.scale || 1} onChange={(e) => editChar(sel, { scale: Number(e.target.value) })} style={{ flex: 1, minWidth: 60, accentColor: 'var(--accent)' }} title="Scale them in this shot (a giant, a child, a figure in the distance)" />
-                        <span style={{ width: 36 }}>{(selC.scale || 1).toFixed(2)}x</span>
                       </div>
+                      {(() => {
+                        const now = playT > 0.02 ? layoutAt(L, vshot, playT)?.characters?.[sel] || selC : selC;
+                        const g = ground(now.x, now.z);
+                        const xks = draft.xkeys?.[sel] || [];
+                        const keyed = playT > 0.02;
+                        return (
+                          <div className="col" style={{ gap: 4, marginBottom: 8 }}>
+                            <div className="row small" style={{ gap: 6 }}>
+                              <span className="muted" style={{ width: 44 }}>Size</span>
+                              <input type="range" min="0.1" max="5" step="0.05" value={now.scale || 1} onChange={(e) => xKeyHere(sel, 'scale', Number(e.target.value))} style={{ flex: 1, minWidth: 60, accentColor: keyed ? '#facc15' : 'var(--accent)' }} title={keyed ? 'Their size at this moment (sets a size key: they grow or shrink to it)' : 'Their size in this shot (a giant, a child, a figure in the distance). Move the Time bar first to key a change of size.'} />
+                              <span style={{ width: 40 }}>{(now.scale || 1).toFixed(2)}x</span>
+                            </div>
+                            <label className="row small" style={{ gap: 6 }} title="Off: they keep their own height instead of standing on the ground: float, fly, hang, or stand on something the set doesn't know about">
+                              <input type="checkbox" checked={!selC.free} onChange={(e) => editChar(sel, e.target.checked ? { free: false } : { free: true, y: +ground(selC.x, selC.z).toFixed(3) })} />Stick to the ground
+                            </label>
+                            {selC.free && <div className="row small" style={{ gap: 6 }}>
+                              <span className="muted" style={{ width: 44 }}>Height</span>
+                              <input type="range" min="-5" max="20" step="0.05" value={+((now.y ?? g) - g).toFixed(2)} onChange={(e) => xKeyHere(sel, 'y', +(g + Number(e.target.value)).toFixed(3))} style={{ flex: 1, minWidth: 60, accentColor: keyed ? '#facc15' : 'var(--accent)' }} title={keyed ? 'Their height at this moment (sets a height key)' : 'How high above the ground they are (below 0 = in the ground). Drag the up arrow in the 3D view too.'} />
+                              <span style={{ width: 40 }}>{((now.y ?? g) - g).toFixed(2)} m</span>
+                            </div>}
+                            {xks.length > 0 && <div className="chips" style={{ gap: 4 }}><span className="small muted" style={{ alignSelf: 'center' }}>Size / height keys</span>{xks.map((k) => <span key={k.t} className="chip" style={{ padding: '1px 4px 1px 8px', fontSize: 11.5, display: 'inline-flex', gap: 4, alignItems: 'center', borderColor: '#facc15' }}><button style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer' }} onClick={() => setSeek({ t: k.t, n: Date.now() })} title="Go to this moment">{`${(k.t * vshot.duration).toFixed(1)}s · ${[k.scale != null ? `${k.scale.toFixed(2)}x` : '', k.y != null ? `${(k.y - ground(now.x, now.z)).toFixed(1)} m up` : ''].filter(Boolean).join(', ')}`}</button><button style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', opacity: 0.6 }} onClick={() => dropXKey(sel, k.t)} title="Remove this key">×</button></span>)}</div>}
+                            {keyed && <span className="small" style={{ color: '#facc15' }}>Size{selC.free ? ' and height' : ''} set now become a key at {(playT * vshot.duration).toFixed(1)}s.</span>}
+                          </div>
+                        );
+                      })()}
                       {(draft.keys?.[sel] || []).length > 10 && <div className="chips" style={{ gap: 4, marginBottom: 6 }}><span className="small muted" style={{ alignSelf: 'center' }}>Pose keys</span><span className="chip" style={{ padding: '1px 8px', fontSize: 11.5, borderColor: '#facc15' }} title="Poses from acting it out (yellow marks on the Time bar)">{`${draft.keys[sel].length} acted poses over ${(draft.keys[sel][draft.keys[sel].length - 1].t * vshot.duration).toFixed(1)}s`}</span><button className="chip" style={{ padding: '1px 8px', fontSize: 11.5 }} onClick={() => setDraft((dr) => { const keys = { ...(dr.keys || {}) }; delete keys[sel]; return { ...dr, keys }; })} title="Remove all these pose keys">Clear</button></div>}
                       {(draft.keys?.[sel] || []).length > 0 && draft.keys[sel].length <= 10 && <div className="chips" style={{ gap: 4, marginBottom: 6 }}><span className="small muted" style={{ alignSelf: 'center' }}>Pose keys</span>{draft.keys[sel].map((k) => <span key={k.t} className="chip" style={{ padding: '1px 4px 1px 8px', fontSize: 11.5, display: 'inline-flex', gap: 4, alignItems: 'center', borderColor: '#facc15' }}><button style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer' }} onClick={() => setSeek({ t: k.t, n: Date.now() })} title="Go to this moment">{`${(k.t * vshot.duration).toFixed(1)}s · ${typeof k.pose === 'string' ? k.pose : k.pose?.label || 'pose'}`}</button><button style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', opacity: 0.6 }} onClick={() => dropKey(sel, k.t)} title="Remove this key">×</button></span>)}</div>}
                       {playT > 0.02 && <div className="small" style={{ color: '#facc15', marginBottom: 6 }}>Playhead at {(playT * vshot.duration).toFixed(1)}s: poses you set now (chips, Pose by hand, Say it, quick fixes) become a pose key at that moment.</div>}

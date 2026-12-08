@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 
 const P = {
+  pencil: 'M4 20h4L19 9l-4-4L4 16v4zM14 6l4 4',
   script: 'M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h7',
   direction: 'M12 3l2.5 5.5L20 9l-4 4 1 6-5-3-5 3 1-6-4-4 5.5-.5z',
   bible: 'M4 5a2 2 0 012-2h13v16H6a2 2 0 00-2 2zM4 19V5M8 7h7',
@@ -82,4 +83,20 @@ export function Modal({ title, onClose, children, width }) {
 
 export function Empty({ title, children }) {
   return <div className="empty"><h3>{title}</h3><div>{children}</div></div>;
+}
+
+// A name you can rename in place: click it (or the pencil), type, Enter to keep, Esc to cancel
+// Click to rename. With onPick, clicking the name picks it and only the pencil renames.
+export function NameField({ value, onRename, onPick, style, title = 'Rename' }) {
+  const [edit, setEdit] = useState(null);
+  if (edit !== null) {
+    const done = (keep) => { const v = edit.trim(); setEdit(null); if (keep && v && v !== value) onRename(v); };
+    return <input className="inp" autoFocus value={edit} onChange={(e) => setEdit(e.target.value)} onBlur={() => done(true)} onKeyDown={(e) => { if (e.key === 'Enter') done(true); if (e.key === 'Escape') { e.stopPropagation(); done(false); } }} style={{ padding: '2px 6px', fontSize: 'inherit', fontWeight: 600, minWidth: 0, ...style }} />;
+  }
+  return (
+    <span className="namefield" style={{ cursor: onPick ? 'pointer' : 'text', display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0, ...style }} onClick={() => (onPick ? onPick() : setEdit(value))} title={onPick ? undefined : title}>
+      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{value}</span>
+      <span role="button" aria-label="Rename" title={title} style={{ display: 'inline-flex', cursor: 'text', flex: 'none' }} onClick={(e) => { e.stopPropagation(); setEdit(value); }}><Icon name="pencil" size={12} style={{ opacity: 0.55 }} /></span>
+    </span>
+  );
 }

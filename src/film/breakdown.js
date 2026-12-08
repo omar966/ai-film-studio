@@ -382,3 +382,18 @@ export function heuristicShots(project, scene, durLimits = { min: 4, max: 15 }) 
   }
   return raws.map((r, i) => normalizeShot(r, project, scene, i));
 }
+
+// A character added on the spot while directing (inside update). Reuses one with that name. Returns its id.
+export function newCharacter(d, name, role = 'minor') {
+  const n = norm(name); if (!n) return null;
+  let c = d.bible.characters.find((x) => norm(x.name) === n || (x.aliases || []).some((a) => norm(a) === n));
+  if (!c) { c = { id: uid('ch'), name: n, role, color: CHARACTER_COLORS[d.bible.characters.length % CHARACTER_COLORS.length], refs: [], scenes: [], aliases: [], refSlots: [{ id: 'face-front', label: 'Face, front' }] }; d.bible.characters.push(c); }
+  return c.id;
+}
+// Rename a character (inside update). The old name stays as an alias, so the script still finds them.
+export function renameCharacter(d, id, name) {
+  const c = d.bible.characters.find((x) => x.id === id); const n = norm(name);
+  if (!c || !n || n === norm(c.name)) return;
+  c.aliases = [...new Set([...(c.aliases || []), norm(c.name)])].filter((a) => a !== n);
+  c.name = n;
+}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore, update } from '../store.js';
 import { api } from '../api.js';
-import { Btn, Icon } from '../components/ui.jsx';
+import { Btn, Icon, NameField } from '../components/ui.jsx';
 import { MovementIcon } from '../components/Diagrams.jsx';
 import { Stage } from '../three/Stage.js';
 import { useFrame, shotFrameArgs } from '../three/thumbs.js';
@@ -24,7 +24,7 @@ import { mirrorPose, poseLabel } from '../three/rig.js';
 import { aiReady } from '../ai/run.js';
 import { tripoGenerate } from '../ai/tripo.js';
 import { shotLayout, blockingOf, isOwn, makeOwn, makeShared, addToCast, removeFromCast, previousShot } from '../film/setup.js';
-import { CHARACTER_COLORS } from '../film/vocab.js';
+import { newCharacter, renameCharacter } from '../film/breakdown.js';
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -78,10 +78,8 @@ function CastPanel({ project, shot, own, onSelect }) {
     const n = name.trim().toUpperCase(); if (!n) return;
     let newId = null;
     update((d) => {
-      let c = d.bible.characters.find((x) => x.name === n);
-      if (!c) { c = { id: uid('ch'), name: n, role: 'minor', color: CHARACTER_COLORS[d.bible.characters.length % CHARACTER_COLORS.length], refs: [], scenes: [], aliases: [], refSlots: [{ id: 'face-front', label: 'Face, front' }] }; d.bible.characters.push(c); }
-      newId = c.id;
-      const s = d.shots.find((x) => x.id === shot.id); addToCast(d, s, c.id, set);
+      newId = newCharacter(d, n);
+      const s = d.shots.find((x) => x.id === shot.id); addToCast(d, s, newId, set);
     });
     setName(''); toast(`${n} added${own ? ' to this shot' : ' to the scene'}`, 'good');
   };
@@ -94,7 +92,7 @@ function CastPanel({ project, shot, own, onSelect }) {
         return (
           <div key={c.id} className="row" style={{ flexWrap: 'nowrap', opacity: here ? 1 : 0.75 }}>
             <span style={{ width: 10, height: 10, borderRadius: 5, background: c.color, flex: 'none' }} />
-            <span className="grow" style={{ cursor: here ? 'pointer' : 'default' }} onClick={() => here && onSelect(c.id)}>{titleCase(c.name)} <span className="small dim">{c.role}</span></span>
+            <span className="grow row" style={{ gap: 6, flexWrap: 'nowrap', minWidth: 0 }}><NameField value={titleCase(c.name)} title="Rename (everywhere in the film; the old name still matches the script)" onPick={here ? () => onSelect(c.id) : undefined} onRename={(n) => update((d) => renameCharacter(d, c.id, n))} /><span className="small dim">{c.role}</span></span>
             {here ? <>
               {shot.subjects.includes(c.id) && <span className="tag good">in frame</span>}
               <Btn sm kind="ghost danger" onClick={() => remove(c.id)}>Remove</Btn>

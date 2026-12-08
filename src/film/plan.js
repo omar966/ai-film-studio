@@ -114,6 +114,10 @@ export function buildShot(project, scene, plan, prev = null) {
     anim[id] = out;
   }
   if (Object.keys(anim).length) shot.anim = anim;
+  // size and height keys (shot.xkeys): kept as set, for people in the shot
+  const xk = {};
+  for (const [id, ks] of Object.entries(plan.xkeys || {})) if (ks?.length && L.characters?.[id]) xk[id] = ks.map((k) => ({ ...k })).sort((a, b) => a.t - b.t);
+  if (Object.keys(xk).length) shot.xkeys = xk; else delete shot.xkeys;
   // subjects must be in the shot
   shot.subjects = shot.subjects.filter((id) => L.characters?.[id]);
   const out = frameShot(project, shot, prev);

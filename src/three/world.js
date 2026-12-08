@@ -321,6 +321,8 @@ export class World {
   }
 
   groundAt(x, z) { return this.terrain ? terrainHeight(this.terrain, x, z) : 0; }
+  // where a character stands: on the ground, or at its own height when not held to the ground (free)
+  charY(pos) { return pos.free && pos.y != null ? pos.y : this.groundAt(pos.x, pos.z); }
 
   setLayout(layout, characters) {
     const chars = layout?.characters || {};
@@ -338,7 +340,7 @@ export class World {
         Object.assign(obj.userData, { kind: 'character', id, sig });
         this.chars.set(id, obj); this.dynGroup.add(obj);
       }
-      obj.position.set(pos.x, this.groundAt(pos.x, pos.z), pos.z); obj.rotation.y = pos.rot || 0; obj.scale.setScalar(pos.scale || 1);
+      obj.position.set(pos.x, this.charY(pos), pos.z); obj.rotation.y = pos.rot || 0; obj.scale.setScalar(pos.scale || 1);
       if (obj.userData.pose !== (pos.pose || 'stand') || obj.userData.posedRot !== obj.rotation.y) { setPose(obj, pos.pose || 'stand'); obj.userData.posedRot = obj.rotation.y; }
       const hs = pos.hold ? JSON.stringify(pos.hold) + Object.values(pos.hold).map((h) => (h?.model ? !!getLoaded(h.model) : '')).join() : '';
       if (obj.userData.holdSig !== hs) { obj.userData.holdSig = hs; syncHeld(obj, pos.hold, () => this.onAsset?.()); }
