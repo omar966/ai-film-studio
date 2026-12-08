@@ -136,7 +136,7 @@ export class Stage {
       const k = e.key.toLowerCase();
       if (k === 'f') { e.preventDefault(); if (!e.repeat) this.frameSelected(); return; }
       // Blender-like keys: G move, R rotate, Space play, Delete removes the selected prop, Esc lets go
-      if (k === 'g' || k === 'r') { if (this.selection && ['character', 'prop'].includes(this.selection.kind)) { e.preventDefault(); this.setTool(k === 'g' ? 'move' : 'rotate'); this.cb.onTool?.(this.tool); } return; }
+      if (k === 'g' || k === 'r' || (k === 't' && !e.ctrlKey && !e.metaKey)) { if (this.selection && ['character', 'prop'].includes(this.selection.kind)) { e.preventDefault(); this.setTool(k === 'g' ? 'move' : k === 'r' ? 'rotate' : 'scale'); this.cb.onTool?.(this.tool); } return; }
       if (k === ' ') { e.preventDefault(); if (!e.repeat) this.cb.onSpace?.(); return; }
       if ((k === 'delete' || k === 'backspace') && this.selection?.kind === 'prop') { e.preventDefault(); this.cb.onDeleteProp?.(this.selection.id); this.select(null); return; }
       if (k === 'escape' && this.selection) { this.select(null); return; }
@@ -752,8 +752,13 @@ export class Stage {
     this.tc.setSpace('world');
     this.tc.attach(obj);
     const rot = this.tool === 'rotate' && (this.selection.kind === 'character' || this.selection.kind === 'prop');
-    this.tc.setMode(rot ? 'rotate' : 'translate');
     const flatKinds = ['character', 'prop'].includes(this.selection.kind);
+    if (this.tool === 'scale' && flatKinds) { // T: scale, kept even on all sides (drag any handle, or the white centre)
+      this.tc.setMode('scale'); this.tc.showX = this.tc.showY = this.tc.showZ = true;
+      this._scale0 = obj.scale.x;
+      return;
+    }
+    this.tc.setMode(rot ? 'rotate' : 'translate');
     this.tc.showX = rot ? false : true;
     this.tc.showZ = rot ? false : true;
     const freeChar = this.selection.kind === 'character' && this.data?.layout?.characters?.[this.selection.id]?.free;
@@ -816,6 +821,13 @@ export class Stage {
     } else if (s.kind === 'tgt') {
       this._key(s.which).target = r3(obj.position);
       this._updateGizmos();
+    } else if ((s.kind === 'character' || s.kind === 'prop') && this.tc.mode === 'scale') {
+      // uniform: follow whichever side was pulled the most
+      const v = [obj.scale.x, obj.scale.y, obj.scale.z], s0 = this._scale0 || 1;
+      const k = Math.min(20, Math.max(0.05, v.reduce((m, x) => (Math.abs(x - s0) > Math.abs(m - s0) ? x : m), s0)));
+      obj.scale.setScalar(k); this._scale0 = k;
+      if (s.kind === 'character' && !this.data.layout.characters[s.id]?.free) obj.position.y = this.world.groundAt(obj.position.x, obj.position.z);
+      this.cb.onScaling?.(+k.toFixed(2));
     } else if (s.kind === 'character') {
       const c = this.data.layout.characters[s.id];
       const free = !!c?.free;
@@ -832,6 +844,17 @@ export class Stage {
     if (s.kind === 'phandle' || s.kind === 'fk') { const pe = this.poseEdit; if (pe) this.cb.onPoseChange?.(pe.id, toCustom(pe.dirs, pe.ground, 'custom pose', pe.twist)); this._fk0 = null; if (s.kind === 'fk') this._placeFkProxy(); return; }
     if (s.kind === 'cam' || s.kind === 'tgt') this._commitCamera(s.which);
     else if (s.kind === 'light') this.cb.onLightsChange?.(structuredClone(this.data.layout.lighting.lights));
+    else if ((s.kind === 'character' || s.kind === 'prop') && this.tc.mode === 'scale') {
+      const o = this._objFor(s); const k = +o.scale.x.toFixed(3);
+      if (s.kind === 'character') {
+        if (this.cb.onCharScale) { this.cb.onCharScale(s.id, k, this.t, this.autoKey); return; }
+        this.data.layout.characters[s.id] = { ...this.data.layout.characters[s.id], scale: k };
+      } else {
+        const p = this.data.layout.props.find((q) => q.id === s.id); if (!p) return;
+        if (p.type === 'model') { p.size = +((p.size || 1.5) * k).toFixed(3); o.scale.setScalar(1); this._scale0 = 1; } else p.scale = k; // a 3D model's size is its largest side in metres
+      }
+      this.cb.onLayoutChange?.(structuredClone(this.data.layout));
+    }
     else if (s.kind === 'character' && (this.autoKey || this.data.shot.anim?.[s.id]?.length)) {
       const o = this.world.chars.get(s.id);
       this.cb.onCharKey?.(s.id, this.t, { x: +o.position.x.toFixed(3), z: +o.position.z.toFixed(3), rot: +o.rotation.y.toFixed(4), ...(this.data.layout.characters[s.id]?.free ? { y: +o.position.y.toFixed(3) } : {}) });

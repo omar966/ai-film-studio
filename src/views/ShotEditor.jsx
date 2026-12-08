@@ -8,7 +8,8 @@ import { useFrame, shotFrameArgs } from '../three/thumbs.js';
 import { frameShot } from '../film/plan.js';
 import { SHOT_SIZES, ANGLES, MOVEMENTS, LENSES, PROP_TYPES, lookById, aspectValue, lensFeel } from '../film/vocab.js';
 import { describeMove, autoBlocking } from '../film/camera.js';
-import { layoutAt } from '../film/anim.js';
+import { layoutAt, sampleCharacter } from '../film/anim.js';
+import { ActItOut } from '../components/ActItOut.jsx';
 import { patchShot, reframe } from '../film/shotOps.js';
 import { buildShotItem, titleCase } from '../export/promptBuilder.js';
 import { uid } from '../script/parse.js';
@@ -134,6 +135,7 @@ export default function ShotEditor() {
   const [main, setMain] = useState('director');
   const [editKey, setEditKey] = useState('start');
   const [tool, setTool] = useState('move');
+  const [scaling, setScaling] = useState(null); // size while dragging the scale handles
   const [t, setT] = useState(0);
   const [playing, setPlaying] = useState(false);
   const [sel, setSel] = useState(null);
@@ -179,6 +181,22 @@ export default function ShotEditor() {
       },
       onSelect: (s) => setSel(s),
       onCharKey: (cid, t, st) => setCharKeyAt(useStore.getState().editorShotId, cid, t, st),
+      onScaling: (k) => setScaling(k),
+      // size of a person: a size key at the playhead (Animate on, or their size is already keyed), otherwise their size in the blocking
+      onCharScale: (cid, k, at, auto) => {
+        setScaling(null);
+        const id = useStore.getState().editorShotId;
+        update((d) => {
+          const s = d.shots.find((x) => x.id === id); if (!s) return;
+          const ks = s.xkeys?.[cid] || [];
+          if (auto || ks.some((x) => x.scale != null)) {
+            const t = at <= 0.02 ? 0 : +at.toFixed(3);
+            const i = ks.findIndex((x) => Math.abs(x.t - t) < 0.02);
+            const next = i >= 0 ? ks.map((x, j) => (j === i ? { ...x, scale: k } : x)) : [...ks, { t, scale: k }].sort((a, b) => a.t - b.t);
+            s.xkeys = { ...(s.xkeys || {}), [cid]: next };
+          } else { const c = blockingOf(d, s).characters[cid]; if (c) c.scale = k; }
+        });
+      },
       onPoseChange: (cid, pose) => poseCb.current?.(cid, pose),
       onLightsChange: (lights) => { const id = useStore.getState().editorShotId; update((d) => { const s = d.shots.find((x) => x.id === id); d.layouts[s.sceneId].lighting.lights = lights; }); },
       onPickShot: (id) => openEditor(id),
@@ -215,6 +233,7 @@ export default function ShotEditor() {
       if (e.key === ' ') { e.preventDefault(); togglePlay(); }
       if (e.key === 'g') setTool('move');
       if (e.key === 'r') setTool('rotate');
+      if (e.key === 't' && !e.ctrlKey && !e.metaKey) setTool('scale');
       if (e.key === 'c') setMain((m) => (m === 'director' ? 'camera' : 'director'));
       if ((e.key === 'Delete' || e.key === 'Backspace') && sel?.kind === 'prop') removeProp(sel.id);
       if (e.key === 'ArrowRight' && e.altKey) nav(1);
@@ -260,6 +279,16 @@ export default function ShotEditor() {
     update((d) => { const c = blockingOf(d, d.shots.find((x) => x.id === shot.id)).characters[id]; if (c) c.pose = pose; });
   };
   poseCb.current = (id, pose) => setCharPose(id, pose);
+  // Act it out (webcam or a video): the acted poses become pose keys through the shot; where they stand (or walk) stays as it is
+  const actIt = (id, ks) => update((d) => {
+    const s = d.shots.find((x) => x.id === shot.id); const st = shotLayout(d, s).characters?.[id]; if (!st || !ks.length) return;
+    const base = s.anim?.[id]?.length ? s.anim[id] : null;
+    const at = (tt) => { const c = base ? sampleCharacter(st, base, tt, s.duration) : st; return { x: c.x, z: c.z, rot: c.rot || 0 }; };
+    const out = [{ t: 0, ...at(0), pose: ks[0].pose }];
+    for (const k of ks) if (k.t > 0.02) out.push({ t: k.t, ...at(k.t), pose: k.pose, smooth: 'linear' });
+    if (out[out.length - 1].t < 0.999) out.push({ t: 1, ...at(1), pose: out[out.length - 1].pose, smooth: true });
+    s.anim = { ...(s.anim || {}), [id]: out };
+  });
   const poseChar = poseEditId || (sel?.kind === 'character' ? sel.id : null);
   const togglePoseEdit = (id) => { if (poseEditId) { stage.current?.stopPoseEdit(); setPoseEditId(null); } else if (stage.current?.startPoseEdit(id)) setPoseEditId(id); else toast('This model has no rig, so it cannot be posed by hand.', 'info'); };
   const runPoseAI = async (mode) => {
@@ -305,6 +334,8 @@ export default function ShotEditor() {
               {main === 'director' && <>
                 <Btn sm kind={tool === 'move' ? 'on' : ''} icon="move" onClick={() => setTool('move')} title="Move (G)">Move</Btn>
                 <Btn sm kind={tool === 'rotate' ? 'on' : ''} icon="rotate" onClick={() => setTool('rotate')} title="Rotate (R)">Rotate</Btn>
+                <Btn sm kind={tool === 'scale' ? 'on' : ''} icon="expand" onClick={() => setTool('scale')} title="Scale (T): select a person or a prop, then drag any handle (or the white centre) to make it bigger or smaller. With Animate on, or once their size is keyed, it sets a size key at the playhead.">Scale</Btn>
+                {tool === 'scale' && scaling != null && <span className="tag" style={{ alignSelf: 'center' }}>{scaling.toFixed(2)}x</span>}
                 <select className="btn sm" value="" onChange={(e) => { const v = e.target.value; if (!v) return; if (v === '__tripo') setTripoText(''); else if (v.startsWith('model:')) addProp('model', v.slice(6)); else addProp(v); }} style={{ background: '#11141bdd', width: 120 }}>
                   <option value="">+ Add prop</option>
                   <optgroup label="Blocks">{PROP_TYPES.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}</optgroup>
@@ -367,6 +398,7 @@ export default function ShotEditor() {
                 <Btn sm kind="ai" disabled={poseBusy || !poseNote.trim() || !aiReady()} onClick={() => runPoseAI('describe')}>Make it</Btn>
               </div>
               {poseEditId && <p className="small" style={{ margin: '0 0 8px', color: 'var(--accent)' }}>Press on a coloured circle and drag it (cyan = left hand and foot, pink = right, yellow = head, green = chest). Elbows and knees bend naturally. Drag empty space to look around.</p>}
+              <div className="card" style={{ padding: 8, marginBottom: 8 }}><ActItOut duration={shot.duration || 5} onActed={(ks) => actIt(poseChar, ks)} /></div>
               <div className="small muted" style={{ marginBottom: 6 }}>Now: {poseLabel(layoutAt(layout, shot, t).characters[poseChar]?.pose || 'stand')}</div>
               <PoseGallery character={project.bible.characters.find((c) => c.id === poseChar)} pose={layout.characters[poseChar]?.pose || 'stand'} onPick={(p) => setCharPose(poseChar, p)} />
               <p className="small dim" style={{ margin: '6px 0 0' }}>{autoKey || shot.anim?.[sel.id]?.length ? `Sets a pose key at ${(t * shot.duration).toFixed(1)}s.` : own ? 'Applies to this shot only (it has its own blocking).' : 'Applies to every shot sharing the scene blocking. Make this shot independent above to change only this shot.'} Poses go into the prompt.</p>

@@ -14,6 +14,7 @@ import { sceneBeats, beatCoverage, shotBeforeBeat, draftForBeat } from '../film/
 import { buildShot, startBlocking, addPlannedShot, frameShot, withPlanScene, seatFor } from '../film/plan.js';
 import { shotLayout, isOwn, freeSpot } from '../film/setup.js';
 import { layoutAt } from '../film/anim.js';
+import { ActItOut } from '../components/ActItOut.jsx';
 import { mergeBible, heuristicBible, ensureLayout, newCharacter, renameCharacter } from '../film/breakdown.js';
 import { locationSet, sceneLighting } from '../three/lighting.js';
 import { LocationEditor3D } from '../components/LocationEditor3D.jsx';
@@ -108,14 +109,14 @@ function Idea({ project, scene, idea, prev, onUse }) {
 // The shot's camera in a live 3D view, like framing a camera in Blender: look through it and fly it (drag to orbit,
 // right-drag to slide, wheel to dolly, W A S D / Q E to fly), or look around the set and drag the camera gizmos.
 // Play loops the shot so you can watch the move while you adjust it.
-function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPlace, duration, lim, onDuration, poseId, onPose, onPick, onPickProp, onDeleteProp, focusId, painted, onPaint, paintBusy, canPaint, onPlayhead, seek, keyTimes = [], camKeyTimes = [] }) {
+function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPlace, duration, lim, onDuration, poseId, onPose, onPick, onPickProp, onDeleteProp, focusId, painted, onPaint, paintBusy, canPaint, onPlayhead, seek, keyTimes = [], camKeyTimes = [], onCharScale }) {
   const [showPaint, setShowPaint] = useState(true);
   const [editLoc, setEditLoc] = useState(false);
   const [perf, setPerf] = useState(null); // performing the camera: { phase: 'count' | 'rec', count, progress }
   useEffect(() => { if (painted) setShowPaint(true); }, [painted]);
   const host = useRef(null);
   const stage = useRef(null);
-  const cbs = useRef({}); cbs.current = { onCamera, onPerformed, onPlace, onPose, onPick, onPickProp, onDeleteProp, onPlayhead, play: () => playRef.current?.() };
+  const cbs = useRef({}); cbs.current = { onCharScale, onCamera, onPerformed, onPlace, onPose, onPick, onPickProp, onDeleteProp, onPlayhead, play: () => playRef.current?.() };
   const lockRef = useRef(true), focusRef = useRef(focusId); focusRef.current = focusId;
   const [main, setMain] = useState('camera');
   const [key, setKey] = useState('start');
@@ -156,6 +157,7 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPla
       onMain: (m) => setMain(m),
       onSpace: () => cbs.current.play(),
       onDeleteProp: (id) => cbs.current.onDeleteProp?.(id),
+      onCharScale: (id, k) => cbs.current.onCharScale?.(id, k),
     });
     st.setLock(lockRef.current); st.setFocus(focusRef.current); st.setAutoKey(true);
     stage.current = st;
@@ -239,68 +241,13 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPla
       <div className="small dim">{poseId ? <>Posing: drag a coloured ball to pull a hand, foot, the head or chest (cyan = left, pink = right; elbows and knees bend by themselves). Click a <b>white ring</b> on a joint to turn just that joint with the rotate rings: turn the head, twist the chest, swing an arm. Or type what you want in the character panel. {t > 0.02 ? <b>Posing at {(t * shot.duration).toFixed(1)}s: this sets a pose key at that moment.</b> : 'Move the Time bar first to pose a later moment (a pose key).'}</> : main === 'camera'
         ? (lock ? <>{t <= 0.02 || t >= 0.98 ? <>Moving the <b style={{ color: t >= 0.98 ? '#f87171' : '#4ade80' }}>{t >= 0.98 ? 'end' : 'start'}</b> camera of the shot</> : <>Moving the camera <b style={{ color: '#38bdf8' }}>at {(t * shot.duration).toFixed(1)}s</b>: this sets a camera key there</>}: drag to orbit, <b>Alt + drag</b> to turn it where it stands (look away from the people), right-drag to slide, scroll to dolly, <b>W A S D</b> / <b>Q E</b> to fly (Shift = faster), <b>F</b> to frame the selected person.</>
           : <>Camera stays where it is: drag, scroll or W A S D take you to the free view. Lock the camera to move the shot.</>)
-        : <>Free view: orbit, slide, zoom and fly (W A S D Q E) around the set. <b>F</b> frames what is selected. Click a camera or its aim ball and drag the arrows, or press <b>Camera to view</b> to shoot from where you are.</>}</div>
+        : <>Free view: orbit, slide, zoom and fly (W A S D Q E) around the set. <b>F</b> frames what is selected. Click a person or prop, then <b>G</b> move, <b>R</b> rotate, <b>T</b> scale (drag the white centre). Click a camera or its aim ball and drag the arrows, or press <b>Camera to view</b> to shoot from where you are.</>}</div>
     </div>
   );
 }
 
 // Faster posing for the selected person: say what they do (AI), quick fixes, and things in their hands
 const groundOf = (p) => (typeof p === 'string' ? (p.startsWith('clip:') ? 'stand' : p) : p?.ground || 'stand');
-// Act it out: film yourself (webcam) or pick a video of someone acting; body tracking on this computer turns it into pose keys
-function ActItOut({ duration, onActed }) {
-  const toast = useStore((s) => s.toast);
-  const [secs, setSecs] = useState(() => Math.max(3, Math.min(12, Math.round(duration || 5))));
-  const [state, setState] = useState(null); // { what, count, progress }
-  const vid = useRef(null);
-  const fileIn = useRef(null);
-  const done = (keys, from) => {
-    if (!keys?.length) return;
-    const len = keys[keys.length - 1].time || 0.01;
-    const k = len > duration ? duration / len : 1; // longer than the shot: squeeze it in; shorter: real speed, then hold
-    onActed(keys.map((x) => ({ t: +Math.min(1, (x.time * k) / duration).toFixed(3), pose: x.pose })));
-    toast(`Acted ${from}: ${keys.length} poses over ${(len * k).toFixed(1)}s. Press Play to watch.`, 'good');
-  };
-  const webcam = async () => {
-    if (!navigator.mediaDevices?.getUserMedia) { toast('No camera found on this computer.', 'error'); return; }
-    setState({ what: 'Loading body tracking...' });
-    try {
-      const cap = await import('../three/capture.js');
-      const keys = await cap.captureWebcam({ seconds: secs,
-        onStream: (st) => { if (vid.current) { vid.current.srcObject = st; if (st) vid.current.play().catch(() => {}); } },
-        onCount: (n) => setState({ what: n ? `Get ready... ${n}` : 'Action!', count: n }),
-        onProgress: (p) => setState({ what: 'Action!', progress: p }) });
-      done(keys, 'on camera');
-    } catch (e) { toast(/Permission|NotAllowed/i.test(e.name + e.message) ? 'The camera was blocked. Allow camera access and try again.' : e.message, 'error'); }
-    setState(null);
-  };
-  const video = async (file) => {
-    if (!file) return;
-    setState({ what: 'Loading body tracking...' });
-    try {
-      const cap = await import('../three/capture.js');
-      const keys = await cap.captureVideo(file, { maxSeconds: Math.max(duration * 2, 12), onProgress: (p) => setState({ what: `Reading the video... ${Math.round(p * 100)}%`, progress: p }) });
-      done(keys, 'from the video');
-    } catch (e) { toast(e.message, 'error'); }
-    setState(null);
-  };
-  return (
-    <div className="col" style={{ gap: 4 }}>
-      <div className="row small" style={{ gap: 6, flexWrap: 'wrap' }}>
-        <span className="muted" title="Act the moment yourself: your movement becomes this character's poses through the shot">Act it out</span>
-        <Btn sm kind="ghost" icon="camera" disabled={!!state} onClick={webcam} title="Film yourself with this computer's camera: a 3-second countdown, then act. Stand back so the camera sees you down to the hips (or your whole body).">Webcam</Btn>
-        <select className="inp" style={{ width: 70, padding: '3px 6px' }} value={secs} disabled={!!state} onChange={(e) => setSecs(Number(e.target.value))} title="How long to record">{[3, 5, 8, 12, 20].map((n) => <option key={n} value={n}>{n}s</option>)}</select>
-        <Btn sm kind="ghost" icon="film" disabled={!!state} onClick={() => fileIn.current?.click()} title="Use a video of someone acting it (filmed on a phone is fine)">Use a video</Btn>
-        <input ref={fileIn} type="file" accept="video/*,.mp4,.webm,.mov,.m4v" style={{ display: 'none' }} onChange={(e) => { video(e.target.files?.[0]); e.target.value = ''; }} />
-        {state && <span className="small" style={{ color: 'var(--accent)' }}>{state.what}</span>}
-      </div>
-      <div style={{ position: 'relative', display: state && !String(state.what).startsWith('Reading') && !String(state.what).startsWith('Loading') ? 'block' : 'none', maxWidth: 260 }}>
-        <video ref={vid} muted playsInline style={{ width: '100%', borderRadius: 6, transform: 'scaleX(-1)', background: '#000' }} />
-        {state?.count > 0 && <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', fontSize: 56, fontWeight: 700, color: '#fff', textShadow: '0 2px 8px #000' }}>{state.count}</div>}
-        {state?.progress != null && <div style={{ position: 'absolute', left: 0, bottom: 0, height: 4, width: `${Math.round(state.progress * 100)}%`, background: '#ef4444' }} />}
-      </div>
-    </div>
-  );
-}
 
 function CharTools({ shot, id, c, camPos, ready, onChar, onMove, onActed, before }) {
   const toast = useStore((s) => s.toast);
@@ -997,7 +944,7 @@ export default function DirectorView() {
                 <div className="col dirleft" style={{ gap: 8, minWidth: 0 }}>
                   <Segmented value={look3d} onChange={setLook3d} options={[{ id: 'live', label: 'Live camera', hint: 'Fly the camera in 3D and play the shot on a loop' }, { id: 'frames', label: 'Start and end frames' }]} />
                   {look3d === 'live' ? <LiveCamera project={P} shot={vshot} scene={scene} aspect={aspect} duration={draft.duration} lim={lim} onDuration={(v) => setField('duration', v)}
-                    poseId={posing} focusId={selProp || sel} onPlayhead={setPlayT} seek={seek} keyTimes={sel ? [...(draft.keys?.[sel] || []), ...(draft.xkeys?.[sel] || [])].map((k) => k.t) : []} camKeyTimes={(vshot.camera.mid || []).map((k) => k.t)} painted={paintedNow} onPaint={paint} paintBusy={busy === 'paint'} canPaint={canPaint} onPose={(id, pose, at) => { if (at > 0.02) { const t = +at.toFixed(3); setPlayT(at); setDraft((dr) => ({ ...dr, keys: { ...(dr.keys || {}), [id]: [...(dr.keys?.[id] || []).filter((k) => Math.abs(k.t - t) > 0.02), { t, pose }].sort((a, b) => a.t - b.t) } })); } else editChar(id, { pose }); }} onPick={(id) => setSel(id)} onCamera={(which, k) => setCamAbs(which, k)} onPerformed={performed} onPickProp={(id) => setSelProp(id)} onDeleteProp={(id) => { editProps((ps) => ps.filter((q) => q.id !== id)); setSelProp(null); }} onPlace={(lay) => { const chs = lay.characters || {}; const moved = (lay.props || []).some((q) => { const o = (L?.props || []).find((x) => x.id === q.id); return o && (Math.abs(o.x - q.x) > 0.01 || Math.abs(o.z - q.z) > 0.01 || Math.abs((o.rot || 0) - (q.rot || 0)) > 0.01); }); if (moved) editProps(() => clone(lay.props)); for (const [id, c] of Object.entries(chs)) { const o = L?.characters?.[id]; if (o && (Math.abs(o.x - c.x) > 0.01 || Math.abs(o.z - c.z) > 0.01 || Math.abs((o.rot || 0) - (c.rot || 0)) > 0.01 || (o.free && Math.abs((o.y ?? 0) - (c.y ?? 0)) > 0.01))) editChar(id, { x: c.x, z: c.z, rot: c.rot, ...(o.free && c.y != null ? { y: c.y } : {}) }); } }} /> : <>
+                    poseId={posing} focusId={selProp || sel} onPlayhead={setPlayT} seek={seek} keyTimes={sel ? [...(draft.keys?.[sel] || []), ...(draft.xkeys?.[sel] || [])].map((k) => k.t) : []} camKeyTimes={(vshot.camera.mid || []).map((k) => k.t)} painted={paintedNow} onPaint={paint} paintBusy={busy === 'paint'} canPaint={canPaint} onPose={(id, pose, at) => { if (at > 0.02) { const t = +at.toFixed(3); setPlayT(at); setDraft((dr) => ({ ...dr, keys: { ...(dr.keys || {}), [id]: [...(dr.keys?.[id] || []).filter((k) => Math.abs(k.t - t) > 0.02), { t, pose }].sort((a, b) => a.t - b.t) } })); } else editChar(id, { pose }); }} onPick={(id) => setSel(id)} onCamera={(which, k) => setCamAbs(which, k)} onCharScale={(id, k) => { setSel(id); xKeyHere(id, 'scale', +k.toFixed(2)); }} onPerformed={performed} onPickProp={(id) => setSelProp(id)} onDeleteProp={(id) => { editProps((ps) => ps.filter((q) => q.id !== id)); setSelProp(null); }} onPlace={(lay) => { const chs = lay.characters || {}; const moved = (lay.props || []).some((q) => { const o = (L?.props || []).find((x) => x.id === q.id); return o && (Math.abs(o.x - q.x) > 0.01 || Math.abs(o.z - q.z) > 0.01 || Math.abs((o.rot || 0) - (q.rot || 0)) > 0.01 || Math.abs((o.scale || 1) - (q.scale || 1)) > 0.001 || Math.abs((o.size || 0) - (q.size || 0)) > 0.001); }); if (moved) editProps(() => clone(lay.props)); for (const [id, c] of Object.entries(chs)) { const o = L?.characters?.[id]; if (o && (Math.abs(o.x - c.x) > 0.01 || Math.abs(o.z - c.z) > 0.01 || Math.abs((o.rot || 0) - (c.rot || 0)) > 0.01 || (o.free && Math.abs((o.y ?? 0) - (c.y ?? 0)) > 0.01))) editChar(id, { x: c.x, z: c.z, rot: c.rot, ...(o.free && c.y != null ? { y: c.y } : {}) }); } }} /> : <>
                   <div className="frames2">
                     <Frame args={shotFrameArgs(P, vshot, 'start', 560)} label="Start" />
                     {moving ? <Frame args={shotFrameArgs(P, vshot, t >= 1 ? 'end' : t, 560)} label={t >= 1 ? 'End' : `At ${(t * vshot.duration).toFixed(1)}s`} /> : <div className="f empty small dim">Nothing moves: add a camera move, or switch the plan to Moves and drag someone</div>}
