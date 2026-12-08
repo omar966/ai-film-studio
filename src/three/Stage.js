@@ -188,7 +188,7 @@ export class Stage {
     this.world.setEnvironment({ look, intExt: scene.intExt, time: scene.time, set });
     this.world.setLayout(this.displayLayout(), characters);
     this.world.setLighting(this.renderer, this.data.layout.lighting, () => this.world.onAsset());
-    this._lastT = this.t;
+    this._lastT = this.t; this._curHeld = false;
     if (this.poseEdit && !this.dragging) this._placeHandles();
     this.canvas.style.filter = look.grade && look.grade !== 'none' ? look.grade : look.mono ? 'grayscale(1) contrast(1.15)' : '';
     this._buildOthers(otherShots);
@@ -198,7 +198,7 @@ export class Stage {
   }
 
   displayLayout() { return hasAnim(this.data.shot) ? layoutAt(this.data.layout, this.data.shot, this.t) : this.data.layout; }
-  setAutoKey(on) { this.autoKey = on; this.scrub = on ? this.t : null; this._curKey = null; if (this.data) this._updateGizmos(); if (this.selection?.kind === 'cam') this.select(null); }
+  setAutoKey(on) { this.autoKey = on; this.scrub = on ? this.t : null; this._curKey = null; this._curHeld = false; if (this.data) this._updateGizmos(); if (this.selection?.kind === 'cam') this.select(null); }
   _key(which) {
     if (which === 'start' || which === 'end') return this.data.cam[which];
     if (String(which).startsWith('k:')) return this.data.cam.mid?.[Number(which.slice(2))];
@@ -271,6 +271,7 @@ export class Stage {
     // camera not locked to the view: moving around in the camera view leaves it for the free view (the shot stays as it is)
     if (this.main === 'camera' && !this.lockCam && !this._inInset(e)) { this._toFreeView(); return; }
     if (e.button !== 0) return;
+    if (this.main === 'camera' && e.altKey && !this.perf && !this.playing && !this._inInset(e)) { this._lookDrag(e); return; }
     const which = this._handleAt(e);
     if (!which) return;
     e.stopPropagation(); e.preventDefault();
@@ -297,6 +298,32 @@ export class Stage {
       this.canvas.style.cursor = '';
       this._placeHandles();
       const pe = this.poseEdit; if (pe) this.cb.onPoseChange?.(pe.id, toCustom(pe.dirs, pe.ground, 'custom pose', pe.twist));
+    };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+  }
+  // turn the shot camera in place: the point it looks at swings around the camera (pan left/right, tilt up/down)
+  _lookDrag(e) {
+    const which = this.autoKey ? 'cur' : this.editKey; const key = this._key(which); if (!key) return;
+    e.stopPropagation(); e.preventDefault();
+    this._down = null;
+    if (which === 'cur') this._curHeld = true;
+    const pos = new THREE.Vector3(...key.pos);
+    const sph = new THREE.Spherical().setFromVector3(new THREE.Vector3(...key.target).sub(pos));
+    const dist = Math.max(1, sph.radius), th0 = sph.theta, ph0 = sph.phi, x0 = e.clientX, y0 = e.clientY;
+    const perPx = vfov(key.lens) / Math.max(1, this.h); // dragging one screen height turns one field of view
+    const wasOrbit = this.lensOrbit.enabled; this.lensOrbit.enabled = false;
+    this.dragging = true; this.canvas.style.cursor = 'move';
+    const move = (ev) => {
+      sph.theta = th0 - (ev.clientX - x0) * perPx;
+      sph.phi = Math.min(Math.PI - 0.03, Math.max(0.03, ph0 + (ev.clientY - y0) * perPx));
+      sph.radius = dist;
+      key.target = pos.clone().add(new THREE.Vector3().setFromSpherical(sph)).toArray().map((n) => +n.toFixed(3));
+      this._updateGizmos(); this._syncLensOrbit();
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
+      this.lensOrbit.enabled = wasOrbit; this.dragging = false; this.canvas.style.cursor = '';
+      this._commitCamera(which);
     };
     window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
   }
@@ -464,7 +491,7 @@ export class Stage {
     cg.visible = this.autoKey;
     if (this.autoKey) {
       const dragCur = this.dragging && this.selection?.which === 'cur';
-      if (!dragCur) this._curKey = sampleCamera({ ...cam, handheld: 0 }, this.t);
+      if (!dragCur && !(this._curHeld && this._curKey)) this._curKey = sampleCamera({ ...cam, handheld: 0 }, this.t);
       const tmp = new THREE.PerspectiveCamera(); applyKey(tmp, this._curKey, this.data.aspect);
       if (!dragCur) cg.position.copy(tmp.position);
       cg.quaternion.copy(tmp.quaternion);
@@ -609,6 +636,7 @@ export class Stage {
   // put the shot camera where you are looking from in the free view (Blender: camera to view)
   cameraToView() {
     const which = this.autoKey ? 'cur' : this.editKey; const key = this._key(which); if (!key) return;
+    if (which === 'cur') this._curHeld = true;
     key.pos = this.dirCam.position.toArray().map((n) => +n.toFixed(3));
     key.target = this.orbit.target.toArray().map((n) => +n.toFixed(3));
     this._updateGizmos(); this._syncLensOrbit(); this._commitCamera(which);
@@ -649,6 +677,7 @@ export class Stage {
     if (tw.cam === 'dir') { this.dirCam.position.copy(pos); this.orbit.target.copy(tgt); this.dirCam.lookAt(tgt); }
     else {
       const key = this._key(tw.which); if (!key) { this._tween = null; return; }
+      if (tw.which === 'cur') this._curHeld = true;
       key.pos = pos.toArray().map((n) => +n.toFixed(3)); key.target = tgt.toArray().map((n) => +n.toFixed(3));
       this._updateGizmos(); this._syncLensOrbit();
     }
@@ -657,8 +686,8 @@ export class Stage {
   setEditKey(k) { this.editKey = k; this.scrub = null; if (this.main === 'camera') this._syncLensOrbit(); }
   setTool(t) { this.tool = t; if (this.selection) this._reattach(); }
   play() { this.playing = true; if (this.t >= 0.999) this.t = 0; this.scrub = null; }
-  pause() { this.playing = false; }
-  setTime(t) { this.t = t; this.scrub = t; this.playing = false; this._curKey = null; if (this.data) { this._updateGizmos(); if (this.main === 'camera') this._syncLensOrbit(); } }
+  pause() { this.playing = false; this._curKey = null; this._curHeld = false; }
+  setTime(t) { this.t = t; this.scrub = t; this.playing = false; this._curKey = null; this._curHeld = false; if (this.data) { this._updateGizmos(); if (this.main === 'camera') this._syncLensOrbit(); } }
 
   _syncLensOrbit() {
     const key = this.autoKey ? this._key('cur') : this._key(this.editKey);
@@ -671,6 +700,7 @@ export class Stage {
     if (this.main !== 'camera' || !this.data) return;
     const key = this.autoKey ? this._key('cur') : this._key(this.editKey);
     if (!key) return;
+    if (this.autoKey) this._curHeld = true;
     key.pos = this.shotCam.position.toArray().map((n) => +n.toFixed(3));
     key.target = this.lensOrbit.target.toArray().map((n) => +n.toFixed(3));
     this._updateGizmos();

@@ -68,6 +68,13 @@ function createWindow() {
   const dev = process.env.VITE_DEV_SERVER;
   if (dev) win.loadURL(dev);
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  // Alt held to turn the camera (Alt + drag) must not pop up the hidden menu bar when it is let go; a quick Alt tap still does
+  let altAt = 0;
+  win.webContents.on('before-input-event', (e, input) => {
+    if (input.key !== 'Alt') return;
+    if (input.type === 'keyDown' && !input.isAutoRepeat) altAt = Date.now();
+    else if (input.type === 'keyUp' && Date.now() - altAt > 350) e.preventDefault();
+  });
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
 }
 

@@ -164,7 +164,8 @@ export function applyTools(shotId, calls, tNow = 0) {
         }
       } catch (e) { log.push(`✗ ${tool}: ${e.message}`); }
     }
-    if (reframeNeeded === 'force' || (reframeNeeded && !(s.camera.mid || []).length && s.movement !== 'keyframed')) {
+    if (reframeNeeded === 'force' || (reframeNeeded && !(s.camera.mid || []).length && s.movement !== 'keyframed' && !s.cameraByHand && !s.performed)) {
+      if (reframeNeeded === 'force') { delete s.cameraByHand; delete s.performed; }
       const mid = s.camera.mid;
       frameShot(d, s);
       if (reframeNeeded !== 'force' && mid?.length) s.camera.mid = mid;

@@ -161,11 +161,11 @@ export default function ShotEditor() {
       onCameraChange: (which, key, t) => {
         const id = useStore.getState().editorShotId;
         if (which === 'cur') { setCameraKeyAt(id, t, key); return; }
-        if (String(which).startsWith('k:')) { update((d) => { const s = d.shots.find((x) => x.id === id); const i = Number(which.slice(2)); s.camera.mid[i] = { ...key, t: s.camera.mid[i].t }; s.movement = 'keyframed'; }); return; }
+        if (String(which).startsWith('k:')) { update((d) => { const s = d.shots.find((x) => x.id === id); const i = Number(which.slice(2)); s.camera.mid[i] = { ...key, t: s.camera.mid[i].t }; s.movement = 'keyframed'; s.cameraByHand = true; }); return; }
         update((d) => {
           const s = d.shots.find((x) => x.id === id); if (!s) return;
           const wasStill = same(s.camera.start, s.camera.end);
-          s.camera[which] = key;
+          s.camera[which] = key; s.cameraByHand = true;
           if (wasStill && which === 'start') s.camera.end = { ...key };
           s.lens = s.camera.start.lens;
           const mv = describeMove(s.camera);
@@ -290,7 +290,7 @@ export default function ShotEditor() {
         <Btn sm kind="ghost" icon="redo" onClick={redo} title="Redo (Ctrl+Y)" />
         <Btn sm icon="film" onClick={() => setAnimatic(true)} title="Render this shot, its scene or the film to video">Animatic</Btn>
         {animatic && <AnimaticDialog onClose={() => setAnimatic(false)} shotId={shot.id} sceneId={shot.sceneId} />}
-        <Btn sm icon="refresh" onClick={() => update((d) => { const s = d.shots.find((x) => x.id === shot.id); reframe(d, s); s.camera.mid = []; })} title="Recompute the camera from size, angle, lens and move">Re-frame</Btn>
+        <Btn sm icon="refresh" onClick={() => update((d) => { const s = d.shots.find((x) => x.id === shot.id); reframe(d, s, { force: true }); s.camera.mid = []; })} title="Recompute the camera from size, angle, lens and move">Re-frame</Btn>
         <Btn sm icon="up" style={{ transform: 'rotate(-90deg)' }} onClick={() => nav(-1)} disabled={idx <= 0} title="Previous shot (Alt+Left)" />
         <span className="small muted">{idx + 1} / {project.shots.length}</span>
         <Btn sm icon="up" style={{ transform: 'rotate(90deg)' }} onClick={() => nav(1)} disabled={idx >= project.shots.length - 1} title="Next shot (Alt+Right)" />

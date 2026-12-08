@@ -148,7 +148,9 @@ function placeCamera(shot, cam) {
     const dp = c.start.pos.map((v, i) => v - m.start.pos[i]), dt = c.start.target.map((v, i) => v - m.start.target[i]);
     c.end = { ...m.end, pos: m.end.pos.map((v, i) => +(v + dp[i]).toFixed(3)), target: m.end.target.map((v, i) => +(v + dt[i]).toFixed(3)) };
   }
-  c.mid = [];
+  // camera keys set by hand in the middle of the shot ({ t, pos, target }): the lens eases between the shot's start and end
+  c.mid = (cam.mid || []).filter((m) => m.t > 0.02 && m.t < 0.98).map((m) => ({ t: m.t, pos: m.pos.map(Number), target: m.target.map(Number), lens: +(c.start.lens + (c.end.lens - c.start.lens) * m.t).toFixed(1), roll: 0 }));
+  if (c.mid.length) { shot.movement = 'keyframed'; c.easing = 'smooth'; }
   shot.cameraByHand = true;
   return shot;
 }

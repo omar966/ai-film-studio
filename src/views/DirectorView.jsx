@@ -17,7 +17,7 @@ import { layoutAt } from '../film/anim.js';
 import { mergeBible, heuristicBible, ensureLayout, newCharacter, renameCharacter } from '../film/breakdown.js';
 import { locationSet, sceneLighting } from '../three/lighting.js';
 import { LocationEditor3D } from '../components/LocationEditor3D.jsx';
-import { describeMove } from '../film/camera.js';
+import { describeMove, sampleCamera } from '../film/camera.js';
 import { Stage } from '../three/Stage.js';
 import { lookById } from '../film/vocab.js';
 import { POSES, toCustom, dirsOf, twistOf, mirrorPose, poseLabel } from '../three/rig.js';
@@ -108,7 +108,7 @@ function Idea({ project, scene, idea, prev, onUse }) {
 // The shot's camera in a live 3D view, like framing a camera in Blender: look through it and fly it (drag to orbit,
 // right-drag to slide, wheel to dolly, W A S D / Q E to fly), or look around the set and drag the camera gizmos.
 // Play loops the shot so you can watch the move while you adjust it.
-function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPlace, duration, lim, onDuration, poseId, onPose, onPick, onPickProp, onDeleteProp, focusId, painted, onPaint, paintBusy, canPaint, onPlayhead, seek, keyTimes = [] }) {
+function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPlace, duration, lim, onDuration, poseId, onPose, onPick, onPickProp, onDeleteProp, focusId, painted, onPaint, paintBusy, canPaint, onPlayhead, seek, keyTimes = [], camKeyTimes = [] }) {
   const [showPaint, setShowPaint] = useState(true);
   const [editLoc, setEditLoc] = useState(false);
   const [perf, setPerf] = useState(null); // performing the camera: { phase: 'count' | 'rec', count, progress }
@@ -145,7 +145,8 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPla
   useEffect(() => { stage.current?.setFocus(focusId); }, [focusId]);
   useEffect(() => {
     const st = new Stage(host.current, {
-      onCameraChange: (which, k) => { if (which === 'start' || which === 'end') cbs.current.onCamera(which, k); },
+      // the camera is keyed where the playhead is: at the start, at the end, or a key in between
+      onCameraChange: (which, k, at) => { const tt = which === 'cur' ? at : which; if (tt === 'start' || tt === 0) cbs.current.onCamera('start', k); else if (tt === 'end' || tt === 1) cbs.current.onCamera('end', k); else if (typeof tt === 'number') cbs.current.onCamera(tt <= 0.02 ? 'start' : tt >= 0.98 ? 'end' : tt, k); },
       onLayoutChange: (layout) => cbs.current.onPlace(layout),
       onTime: (tt) => setT(tt),
       onEnded: () => { setPlaying(false); cbs.current.onPlayhead?.(1); },
@@ -156,7 +157,7 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPla
       onSpace: () => cbs.current.play(),
       onDeleteProp: (id) => cbs.current.onDeleteProp?.(id),
     });
-    st.setLock(lockRef.current); st.setFocus(focusRef.current);
+    st.setLock(lockRef.current); st.setFocus(focusRef.current); st.setAutoKey(true);
     stage.current = st;
     window.__afsLiveStage = st; // for debugging from devtools
     return () => st.dispose();
@@ -197,7 +198,7 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPla
         {main === 'director' && !poseId && <Btn sm kind="ghost" icon="camera" onClick={() => { stage.current?.cameraToView(); }} title="Put the shot camera exactly where you are looking from now">Camera to view</Btn>}
         <Btn sm kind="ghost" icon="focus" onClick={() => stage.current?.frameSelected()} title="Frame what is selected, or everyone in the shot (F)">Frame (F)</Btn>
         <span className="chip" style={{ padding: '1px 8px', fontSize: 11.5, cursor: 'help' }} title={'Keys (mouse over the 3D view):\nF  frame the selection\nG / R  move / rotate the selected person or prop (drag the arrows or ring)\nSpace  play / pause\nW A S D, Q E  fly (Shift = faster)\nDelete  remove the selected prop\nEsc  let go of the selection\n\nAnywhere on this page:\n1 to 9  shot size (wide to insert)\n[ and ]  previous / next moment\nCtrl+Enter  add the shot, next moment\nCtrl+Shift+Enter  add it, another angle\nCtrl+Z  undo'}>Keys</span>
-        {moving && <Segmented value={key} onChange={(k) => { stage.current?.pause(); setPlaying(false); setKey(k); }} options={[{ id: 'start', label: 'Start' }, { id: 'end', label: 'End' }]} />}
+        {moving && <Segmented value={playing ? key : t <= 0.02 ? 'start' : t >= 0.98 ? 'end' : null} onChange={(k) => { stage.current?.pause(); setPlaying(false); setKey(k); scrub(k === 'end' ? 1 : 0); }} options={[{ id: 'start', label: 'Start' }, { id: 'end', label: 'End' }]} />}
         <span className="grow" />
         <Btn sm icon={playing ? 'pause' : 'play'} onClick={play}>{playing ? 'Pause' : 'Play'}</Btn>
         <label className="row small" style={{ gap: 4, cursor: 'pointer' }}><input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} />Loop</label>
@@ -226,16 +227,17 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPla
         </div>}
         {editLoc && <LocationEditor3D locationId={scene.locationId} startCam={stage.current?._key?.('cur') || shot.camera?.start} onClose={() => setEditLoc(false)} />}
       </div>
-      <div className="row small" style={{ gap: 8 }} title="The playhead: drag to any moment of the shot. Posing someone here sets a pose key at this moment.">
+      <div className="row small" style={{ gap: 8 }} title="The playhead: drag to any moment of the shot. Moving the camera here sets a camera key (blue); posing someone sets a pose key (yellow).">
         <span className="muted">Time</span>
         <div style={{ position: 'relative', flex: 1, height: 22, display: 'flex', alignItems: 'center' }}>
           <input type="range" min="0" max="1" step="0.005" value={t} onChange={(e) => scrub(Number(e.target.value))} style={{ width: '100%', accentColor: 'var(--accent)' }} aria-label="Playhead" />
+          {camKeyTimes.map((k, i) => <span key={'c' + i} onClick={() => scrub(k)} title={`Camera key at ${(k * shot.duration).toFixed(1)}s`} style={{ position: 'absolute', left: `calc(${k * 100}% - 5px)`, bottom: 0, width: 10, height: 10, transform: 'rotate(45deg)', background: '#38bdf8', border: '1px solid #000', cursor: 'pointer' }} />)}
           {keyTimes.map((k, i) => <span key={i} onClick={() => scrub(k)} title={`Pose key at ${(k * shot.duration).toFixed(1)}s`} style={{ position: 'absolute', left: `calc(${k * 100}% - 5px)`, top: 0, width: 10, height: 10, transform: 'rotate(45deg)', background: '#facc15', border: '1px solid #000', cursor: 'pointer' }} />)}
         </div>
         <span style={{ width: 40 }}>{(t * shot.duration).toFixed(1)}s</span>
       </div>
       <div className="small dim">{poseId ? <>Posing: drag a coloured ball to pull a hand, foot, the head or chest (cyan = left, pink = right; elbows and knees bend by themselves). Click a <b>white ring</b> on a joint to turn just that joint with the rotate rings: turn the head, twist the chest, swing an arm. Or type what you want in the character panel. {t > 0.02 ? <b>Posing at {(t * shot.duration).toFixed(1)}s: this sets a pose key at that moment.</b> : 'Move the Time bar first to pose a later moment (a pose key).'}</> : main === 'camera'
-        ? (lock ? <>Moving the <b style={{ color: key === 'end' ? '#f87171' : '#4ade80' }}>{key}</b> camera of the shot: drag to orbit, right-drag to slide, scroll to dolly, <b>W A S D</b> / <b>Q E</b> to fly (Shift = faster), <b>F</b> to frame the selected person. Click someone to select them.</>
+        ? (lock ? <>{t <= 0.02 || t >= 0.98 ? <>Moving the <b style={{ color: t >= 0.98 ? '#f87171' : '#4ade80' }}>{t >= 0.98 ? 'end' : 'start'}</b> camera of the shot</> : <>Moving the camera <b style={{ color: '#38bdf8' }}>at {(t * shot.duration).toFixed(1)}s</b>: this sets a camera key there</>}: drag to orbit, <b>Alt + drag</b> to turn it where it stands (look away from the people), right-drag to slide, scroll to dolly, <b>W A S D</b> / <b>Q E</b> to fly (Shift = faster), <b>F</b> to frame the selected person.</>
           : <>Camera stays where it is: drag, scroll or W A S D take you to the free view. Lock the camera to move the shot.</>)
         : <>Free view: orbit, slide, zoom and fly (W A S D Q E) around the set. <b>F</b> frames what is selected. Click a camera or its aim ball and drag the arrows, or press <b>Camera to view</b> to shoot from where you are.</>}</div>
     </div>
@@ -620,7 +622,7 @@ export default function DirectorView() {
   const aimAbove = (k) => { const h = above(k.target); return h < 0.3 || h > 4 ? 1.3 : h; }; // an automatic camera may aim at a far point below the ground
   const setCam = (which, k) => setDraft((dr) => {
     const cur = vshot.camera, prevK = cur[which];
-    const cam = { start: dr.cam?.start || { pos: cur.start.pos, target: cur.start.target }, ...(dr.cam?.end ? { end: dr.cam.end } : {}) };
+    const cam = { start: dr.cam?.start || { pos: cur.start.pos, target: cur.start.target }, ...(dr.cam?.end ? { end: dr.cam.end } : {}), ...(dr.cam?.mid?.length ? { mid: dr.cam.mid } : {}) };
     const hp = Math.max(0.2, above(prevK.pos)), ht = aimAbove(prevK);
     cam[which] = { pos: [r3(k.pos[0]), r3(ground(k.pos[0], k.pos[2]) + hp), r3(k.pos[2])], target: [r3(k.target[0]), r3(ground(k.target[0], k.target[2]) + ht), r3(k.target[2])] };
     return { ...dr, cam };
@@ -633,21 +635,35 @@ export default function DirectorView() {
     toast('Camera recorded. Play it back, or perform it again.', 'good');
   };
   // from the live 3D camera: exact position and aim, no ground correction
+  // which: 'start', 'end', or a time (0..1) for a camera key in the middle of the shot
   const setCamAbs = (which, k) => setDraft((dr) => {
     const cur = vshot.camera;
-    const cam = { start: dr.cam?.start || { pos: cur.start.pos, target: cur.start.target }, ...(dr.cam?.end ? { end: dr.cam.end } : {}) };
-    cam[which] = { pos: k.pos.map(r3), target: k.target.map(r3) };
+    const key = { pos: k.pos.map(r3), target: k.target.map(r3) };
+    if (dr.cam?.performed) { // a recorded take: change the nearest recorded key, or add one
+      const ks = dr.cam.performed.map((x) => ({ ...x }));
+      const t = which === 'start' ? 0 : which === 'end' ? 1 : which;
+      const i = ks.findIndex((x) => Math.abs(x.t - t) < 0.02);
+      if (i >= 0) ks[i] = { ...ks[i], ...key }; else { const s = sampleCamera({ ...cur, handheld: 0 }, t); ks.push({ t: r3(t), ...s, ...key }); ks.sort((a, b) => a.t - b.t); }
+      return { ...dr, cam: { ...dr.cam, start: { pos: ks[0].pos, target: ks[0].target }, end: { pos: ks[ks.length - 1].pos, target: ks[ks.length - 1].target }, performed: ks } };
+    }
+    const cam = { start: dr.cam?.start || { pos: cur.start.pos, target: cur.start.target }, ...(dr.cam?.end ? { end: dr.cam.end } : {}), ...(dr.cam?.mid?.length ? { mid: dr.cam.mid } : {}) };
+    if (typeof which === 'number') {
+      if (!cam.end) cam.end = { pos: cur.end.pos, target: cur.end.target }; // a keyed camera: the end stays where it is now
+      const t = r3(which);
+      cam.mid = [...(cam.mid || []).filter((m) => Math.abs(m.t - t) > 0.02), { t, ...key }].sort((a, b) => a.t - b.t);
+    } else cam[which] = key;
     return { ...dr, cam };
   });
+  const dropCamKey = (t) => setDraft((dr) => { const mid = (dr.cam?.mid || []).filter((m) => m.t !== t); return { ...dr, cam: { ...dr.cam, mid } }; });
   const camAim = (y) => setDraft((dr) => {
     const cur = vshot.camera;
     const at = (k) => ({ pos: k.pos, target: [k.target[0], r3(ground(k.target[0], k.target[2]) + y), k.target[2]] });
-    return { ...dr, cam: { start: at(dr.cam?.start || cur.start), ...(dr.cam?.end ? { end: at(dr.cam.end) } : {}) } };
+    return { ...dr, cam: { start: at(dr.cam?.start || cur.start), ...(dr.cam?.end ? { end: at(dr.cam.end) } : {}), ...(dr.cam?.mid?.length ? { mid: dr.cam.mid.map((m) => ({ t: m.t, ...at(m) })) } : {}) } };
   });
   const camHeight = (h) => setDraft((dr) => {
     const cur = vshot.camera;
     const lift = (k) => ({ pos: [k.pos[0], r3(ground(k.pos[0], k.pos[2]) + h), k.pos[2]], target: [k.target[0], r3(ground(k.target[0], k.target[2]) + aimAbove(k)), k.target[2]] });
-    return { ...dr, cam: { start: lift(dr.cam?.start || cur.start), ...(dr.cam?.end ? { end: lift(dr.cam.end) } : {}) } };
+    return { ...dr, cam: { start: lift(dr.cam?.start || cur.start), ...(dr.cam?.end ? { end: lift(dr.cam.end) } : {}), ...(dr.cam?.mid?.length ? { mid: dr.cam.mid.map((m) => ({ t: m.t, ...lift(m) })) } : {}) } };
   });
   // face someone (where they are at the start, or where they end up) or the camera
   const faceChips = (at, apply, atEnd) => [
@@ -981,7 +997,7 @@ export default function DirectorView() {
                 <div className="col dirleft" style={{ gap: 8, minWidth: 0 }}>
                   <Segmented value={look3d} onChange={setLook3d} options={[{ id: 'live', label: 'Live camera', hint: 'Fly the camera in 3D and play the shot on a loop' }, { id: 'frames', label: 'Start and end frames' }]} />
                   {look3d === 'live' ? <LiveCamera project={P} shot={vshot} scene={scene} aspect={aspect} duration={draft.duration} lim={lim} onDuration={(v) => setField('duration', v)}
-                    poseId={posing} focusId={selProp || sel} onPlayhead={setPlayT} seek={seek} keyTimes={sel ? [...(draft.keys?.[sel] || []), ...(draft.xkeys?.[sel] || [])].map((k) => k.t) : []} painted={paintedNow} onPaint={paint} paintBusy={busy === 'paint'} canPaint={canPaint} onPose={(id, pose, at) => { if (at > 0.02) { const t = +at.toFixed(3); setPlayT(at); setDraft((dr) => ({ ...dr, keys: { ...(dr.keys || {}), [id]: [...(dr.keys?.[id] || []).filter((k) => Math.abs(k.t - t) > 0.02), { t, pose }].sort((a, b) => a.t - b.t) } })); } else editChar(id, { pose }); }} onPick={(id) => setSel(id)} onCamera={(which, k) => setCamAbs(which, k)} onPerformed={performed} onPickProp={(id) => setSelProp(id)} onDeleteProp={(id) => { editProps((ps) => ps.filter((q) => q.id !== id)); setSelProp(null); }} onPlace={(lay) => { const chs = lay.characters || {}; const moved = (lay.props || []).some((q) => { const o = (L?.props || []).find((x) => x.id === q.id); return o && (Math.abs(o.x - q.x) > 0.01 || Math.abs(o.z - q.z) > 0.01 || Math.abs((o.rot || 0) - (q.rot || 0)) > 0.01); }); if (moved) editProps(() => clone(lay.props)); for (const [id, c] of Object.entries(chs)) { const o = L?.characters?.[id]; if (o && (Math.abs(o.x - c.x) > 0.01 || Math.abs(o.z - c.z) > 0.01 || Math.abs((o.rot || 0) - (c.rot || 0)) > 0.01 || (o.free && Math.abs((o.y ?? 0) - (c.y ?? 0)) > 0.01))) editChar(id, { x: c.x, z: c.z, rot: c.rot, ...(o.free && c.y != null ? { y: c.y } : {}) }); } }} /> : <>
+                    poseId={posing} focusId={selProp || sel} onPlayhead={setPlayT} seek={seek} keyTimes={sel ? [...(draft.keys?.[sel] || []), ...(draft.xkeys?.[sel] || [])].map((k) => k.t) : []} camKeyTimes={(vshot.camera.mid || []).map((k) => k.t)} painted={paintedNow} onPaint={paint} paintBusy={busy === 'paint'} canPaint={canPaint} onPose={(id, pose, at) => { if (at > 0.02) { const t = +at.toFixed(3); setPlayT(at); setDraft((dr) => ({ ...dr, keys: { ...(dr.keys || {}), [id]: [...(dr.keys?.[id] || []).filter((k) => Math.abs(k.t - t) > 0.02), { t, pose }].sort((a, b) => a.t - b.t) } })); } else editChar(id, { pose }); }} onPick={(id) => setSel(id)} onCamera={(which, k) => setCamAbs(which, k)} onPerformed={performed} onPickProp={(id) => setSelProp(id)} onDeleteProp={(id) => { editProps((ps) => ps.filter((q) => q.id !== id)); setSelProp(null); }} onPlace={(lay) => { const chs = lay.characters || {}; const moved = (lay.props || []).some((q) => { const o = (L?.props || []).find((x) => x.id === q.id); return o && (Math.abs(o.x - q.x) > 0.01 || Math.abs(o.z - q.z) > 0.01 || Math.abs((o.rot || 0) - (q.rot || 0)) > 0.01); }); if (moved) editProps(() => clone(lay.props)); for (const [id, c] of Object.entries(chs)) { const o = L?.characters?.[id]; if (o && (Math.abs(o.x - c.x) > 0.01 || Math.abs(o.z - c.z) > 0.01 || Math.abs((o.rot || 0) - (c.rot || 0)) > 0.01 || (o.free && Math.abs((o.y ?? 0) - (c.y ?? 0)) > 0.01))) editChar(id, { x: c.x, z: c.z, rot: c.rot, ...(o.free && c.y != null ? { y: c.y } : {}) }); } }} /> : <>
                   <div className="frames2">
                     <Frame args={shotFrameArgs(P, vshot, 'start', 560)} label="Start" />
                     {moving ? <Frame args={shotFrameArgs(P, vshot, t >= 1 ? 'end' : t, 560)} label={t >= 1 ? 'End' : `At ${(t * vshot.duration).toFixed(1)}s`} /> : <div className="f empty small dim">Nothing moves: add a camera move, or switch the plan to Moves and drag someone</div>}
@@ -1017,6 +1033,11 @@ export default function DirectorView() {
                     <span style={{ width: 40 }}>{above(vshot.camera.start.target).toFixed(1)} m</span>
                     {draft.cam && <Btn sm kind="ghost" icon="refresh" onClick={() => setDraft((dr) => ({ ...dr, cam: undefined }))} title="Let the app frame the shot again from its size and angle">Auto</Btn>}
                   </div>
+                  {!draft.cam?.performed && <div className="chips" style={{ gap: 4 }}>
+                    <span className="small muted" style={{ alignSelf: 'center' }} title="Move the Time bar to a moment of the shot, then move the camera: that sets a camera key. The camera passes through every key.">Camera keys</span>
+                    {(draft.cam?.mid || []).length ? draft.cam.mid.map((m) => <span key={m.t} className="chip" style={{ padding: '1px 4px 1px 8px', fontSize: 11.5, display: 'inline-flex', gap: 4, alignItems: 'center', borderColor: '#38bdf8' }}><button style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', color: 'inherit' }} onClick={() => setSeek({ t: m.t, n: Date.now() })} title="Go to this key">{(m.t * vshot.duration).toFixed(1)}s</button><button style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', opacity: 0.6, color: 'inherit' }} onClick={() => dropCamKey(m.t)} title="Delete this camera key">×</button></span>)
+                      : <span className="small dim" style={{ alignSelf: 'center' }}>none: move the Time bar, then move the camera</span>}
+                  </div>}
                   <div className="chips" style={{ gap: 5 }}>
                     <span className="small muted" style={{ alignSelf: 'center' }}>In the shot:</span>
                     {chars.filter((c) => c.role !== 'extra' || L?.characters?.[c.id]).map((c) => {

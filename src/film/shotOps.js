@@ -4,8 +4,13 @@ import { renumberShots, ensureLayout, normalizeShot } from './breakdown.js';
 import { uid } from '../script/parse.js';
 import { frameShot } from './plan.js';
 
-export function reframe(d, shot) {
+// A camera the director placed, keyed or performed by hand is kept (people moving or joining doesn't re-aim it);
+// force (picking a size, angle, move or lens, or Re-frame) frames it automatically again.
+export const handCamera = (s) => !!(s.cameraByHand || s.performed || s.movement === 'keyframed' || (s.camera?.mid || []).length);
+export function reframe(d, shot, { force = false } = {}) {
+  if (!force && handCamera(shot)) return;
   frameShot(d, shot);
+  delete shot.cameraByHand; delete shot.performed;
 }
 
 // Change shot fields; film-language fields re-frame the camera.
@@ -15,7 +20,7 @@ export function patchShot(id, patch, { recompute } = {}) {
     if (!s) return;
     Object.assign(s, patch);
     const needs = recompute ?? ['size', 'angle', 'movement', 'lens', 'subjects'].some((k) => k in patch);
-    if (needs) reframe(d, s);
+    if (needs) reframe(d, s, { force: true });
   });
 }
 

@@ -41,7 +41,7 @@ export function setCameraKeyAt(shotId, t, key) {
       const i = c.mid.findIndex((m) => near(m.t, t));
       if (i >= 0) c.mid[i] = { t: c.mid[i].t, ...k }; else { c.mid.push({ t: +t.toFixed(3), ...k }); c.mid.sort((a, b) => a.t - b.t); }
     }
-    s.movement = 'keyframed';
+    s.movement = 'keyframed'; s.cameraByHand = true;
   });
 }
 export function addCameraKey(shotId, t) {
