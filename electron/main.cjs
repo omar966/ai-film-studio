@@ -107,6 +107,7 @@ app.whenReady().then(() => {
   // microphone for recording your own voice
   session.defaultSession.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'media' || perm === 'clipboard-sanitized-write'));
   session.defaultSession.setPermissionCheckHandler((_wc, perm) => perm === 'media');
+  const st = process.argv.indexOf('--voice-selftest'); if (st > 0) { voiceSelfTest(path.resolve(process.argv[st + 1] || 'voice-selftest.json')); return; }
   createWindow();
   setupUpdates();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
@@ -215,6 +216,76 @@ ipcMain.handle('ai:cancel', (_e, jobId) => {
   if (c) { try { c.kill(); } catch (_) {} jobs.delete(jobId); return true; }
   return false;
 });
+
+// ---------- live conversation: one Claude process stays open for the whole talk, so every reply starts at once,
+// remembers what was said, streams word by word and can be interrupted.
+const talks = new Map();
+function talkArgs(provider, sysFile, effort, plain) {
+  const a = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose'];
+  if (!plain) a.push('--include-partial-messages', '--tools', '', '--strict-mcp-config', '--setting-sources', '', '--no-session-persistence', '--system-prompt-file', sysFile, ...(effort ? ['--effort', effort] : []));
+  if (provider.model) a.push('--model', provider.model);
+  return a;
+}
+ipcMain.handle('talk:start', (e, { id, provider, system, effort }) => {
+  const old = talks.get(id); if (old) old.end();
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'afs-talk-'));
+  const sysFile = path.join(tmp, 'system.md'); fs.writeFileSync(sysFile, system, 'utf8');
+  const send = (m) => { try { e.sender.send('talk:event', { id, ...m }); } catch (_) {} };
+  const T = { child: null, ended: false, sent: 0, got: false, plain: false, first: null, streamed: false, stderr: '' };
+  talks.set(id, T);
+  const write = (o) => { try { T.child.stdin.write(JSON.stringify(o) + '\n'); return true; } catch (_) { return false; } };
+  const open = () => {
+    let buf = ''; T.stderr = '';
+    const child = T.child = spawn(provider.cmd, talkArgs(provider, sysFile, effort, T.plain), { cwd: tmp, env: { ...process.env, NO_COLOR: '1' }, windowsHide: true });
+    child.stdin.on('error', () => {});
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (d) => {
+      buf += d; let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1); if (!line.trim()) continue;
+        let m; try { m = JSON.parse(line); } catch (_) { continue; }
+        if (m.type === 'stream_event') {
+          const ev = m.event || {}; T.got = true;
+          if (ev.type === 'message_start') { T.streamed = true; send({ type: 'start' }); }
+          else if (ev.type === 'content_block_delta' && ev.delta?.text) send({ type: 'text', text: ev.delta.text });
+          else if (ev.type === 'message_delta' && ev.delta?.stop_reason) send({ type: 'end', reason: ev.delta.stop_reason });
+        } else if (m.type === 'assistant' && !T.streamed) {
+          T.got = true; const t = (m.message?.content || []).filter((c) => c.type === 'text').map((c) => c.text).join(''); if (t) send({ type: 'text', text: t });
+        } else if (m.type === 'result') {
+          T.got = true;
+          const bad = m.is_error && m.subtype === 'success';
+          send({ type: 'result', ok: !m.is_error, interrupted: m.subtype === 'error_during_execution', error: bad ? String(m.result || 'The AI could not answer').slice(0, 400) : m.is_error && m.subtype !== 'error_during_execution' ? m.subtype : null });
+        }
+      }
+    });
+    child.stderr.on('data', (d) => { T.stderr = (T.stderr + d).slice(-3000); });
+    child.on('error', (err) => { if (!T.ended) send({ type: 'closed', error: `Could not start "${provider.cmd}": ${err.message}` }); });
+    child.on('close', (code) => {
+      if (T.child !== child || T.ended) return;
+      if (!T.got && !T.plain) { // an older Claude Code without these options: open it again the simple way, with the instructions in the first message
+        T.plain = true; open(); if (T.first) write(withSystem(T.first)); return;
+      }
+      send({ type: 'closed', error: stripAnsi(T.stderr).trim().slice(-500) || `Claude stopped (code ${code})` });
+    });
+  };
+  const withSystem = (msg) => ({ ...msg, message: { ...msg.message, content: [{ type: 'text', text: system }, ...msg.message.content] } });
+  T.send = (text, images) => {
+    const content = [];
+    for (const im of images || []) { const m = String(im.dataUrl || '').match(/^data:(image\/\w+);base64,(.*)$/); if (m) { if (im.label) content.push({ type: 'text', text: `${im.label}:` }); content.push({ type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } }); } }
+    content.push({ type: 'text', text });
+    const msg = { type: 'user', message: { role: 'user', content } };
+    const first = !T.sent++; if (first) T.first = msg;
+    return write(first && T.plain ? withSystem(msg) : msg);
+  };
+  T.interrupt = () => write({ type: 'control_request', request_id: `int${Date.now()}`, request: { subtype: 'interrupt' } });
+  T.end = () => { T.ended = true; talks.delete(id); try { T.child.stdin.end(); } catch (_) {} setTimeout(() => { try { T.child.kill(); } catch (_) {} setTimeout(() => { try { fs.rmSync(tmp, { recursive: true, force: true }); } catch (_) {} }, 400); }, 300); };
+  open();
+  return true;
+});
+ipcMain.handle('talk:send', (_e, { id, text, images }) => { const t = talks.get(id); return t ? t.send(text, images) : false; });
+ipcMain.handle('talk:interrupt', (_e, id) => { const t = talks.get(id); return t ? t.interrupt() : false; });
+ipcMain.handle('talk:stop', (_e, id) => { const t = talks.get(id); if (t) t.end(); return true; });
+app.on('before-quit', () => { for (const t of [...talks.values()]) t.end(); });
 
 // Open a real terminal window (for logging into a CLI or installing one)
 ipcMain.handle('shell:terminal', (_e, command) => {
@@ -503,6 +574,63 @@ ipcMain.handle('eleven:speak', async (_e, { text, voice, model, stability, style
   if (!r.ok) throw new Error(`ElevenLabs ${r.status}: ${(await r.text()).slice(0, 200)}`);
   return new Uint8Array(await r.arrayBuffer());
 });
+
+// OpenAI speech (optional, your own key): the natural API voices
+ipcMain.handle('openai:speak', async (_e, { text, voice, style }) => {
+  const key = getSecret('openai'); if (!key) throw new Error('No OpenAI key');
+  const r = await fetch('https://api.openai.com/v1/audio/speech', {
+    method: 'POST', headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model: 'gpt-4o-mini-tts', voice: voice || 'coral', input: text, response_format: 'mp3', ...(style ? { instructions: style } : {}) }),
+  });
+  if (!r.ok) throw new Error(`OpenAI ${r.status}: ${(await r.text()).slice(0, 200)}`);
+  return new Uint8Array(await r.arrayBuffer());
+});
+
+// ---------- the free voice on this computer: speech recognition (Whisper) and a natural voice (Kokoro), in their own
+// process so the app stays smooth. The two models are downloaded once, then everything works offline.
+let voiceProc = null, voiceSeq = 0; const voiceWait = new Map(); const voiceState = { status: 'idle', progress: 0, error: null };
+const voiceDir = () => path.join(userDir(), 'voice-models');
+const voiceReady = () => fs.existsSync(path.join(voiceDir(), 'ready.json'));
+const sendVoice = (patch) => { Object.assign(voiceState, patch); for (const w of BrowserWindow.getAllWindows()) { try { w.webContents.send('voice:state', { ...voiceState, installed: voiceReady() }); } catch (_) {} } };
+function voiceProcess() {
+  if (voiceProc) return voiceProc;
+  const { utilityProcess } = require('electron');
+  const p = voiceProc = utilityProcess.fork(path.join(__dirname, 'voice.mjs'), [voiceDir()], { serviceName: 'Raw Ai Director voice', stdio: 'pipe' });
+  let err = ''; p.stderr?.on('data', (d) => { err = (err + d).slice(-1500); });
+  p.on('message', (m) => {
+    if (m.type === 'progress') return sendVoice({ status: 'downloading', progress: m.progress, error: null });
+    if (m.type === 'ready') return sendVoice({ status: 'ready', progress: 1, error: null });
+    const w = voiceWait.get(m.id); if (!w) return; voiceWait.delete(m.id);
+    if (m.error) w.reject(new Error(m.error)); else w.resolve(m.out);
+  });
+  p.on('exit', () => { if (voiceProc === p) voiceProc = null; for (const w of voiceWait.values()) w.reject(new Error(stripAnsi(err).trim().split('\n').pop() || 'The voice engine stopped')); voiceWait.clear(); if (voiceState.status !== 'idle') sendVoice({ status: 'idle' }); });
+  return p;
+}
+let voiceRest = null; // the models take memory: let go of them after a quiet while (they load again in seconds)
+const voiceCall = (cmd, data) => { clearTimeout(voiceRest); voiceRest = setTimeout(() => { if (!voiceWait.size) voiceProc?.kill(); }, 12 * 60000); return voiceAsk(cmd, data); };
+const voiceAsk = (cmd, data) => new Promise((resolve, reject) => { const id = ++voiceSeq; voiceWait.set(id, { resolve, reject }); voiceProcess().postMessage({ id, cmd, ...data }); });
+ipcMain.handle('voice:state', () => ({ ...voiceState, installed: voiceReady() }));
+ipcMain.handle('voice:load', async () => {
+  if (voiceState.status === 'ready' && voiceProc) return true;
+  sendVoice({ status: voiceReady() ? 'loading' : 'downloading', progress: 0, error: null });
+  try { await voiceCall('load', {}); return true; } catch (e) { sendVoice({ status: 'error', error: e.message }); throw e; }
+});
+ipcMain.handle('voice:hear', (_e, { pcm, prompt }) => voiceCall('hear', { pcm, prompt }));
+ipcMain.handle('voice:say', (_e, { text, voice, speed }) => voiceCall('say', { text, voice, speed }));
+app.on('before-quit', () => { try { voiceProc?.kill(); } catch (_) {} });
+
+// "Raw Ai Director.exe" --voice-selftest <report.json>: downloads the voice, says a sentence, listens to it, and quits (run by the release build)
+async function voiceSelfTest(file) {
+  const out = { ok: false }; const t0 = Date.now();
+  try {
+    await voiceCall('load', {}); out.loadMs = Date.now() - t0;
+    const say = 'Make the village lonelier, with one light in the fog.'; let t = Date.now();
+    const r = await voiceCall('say', { text: say, voice: 'af_heart' }); out.sayMs = Date.now() - t; out.seconds = r.pcm.length / r.rate;
+    const n = Math.floor(r.pcm.length * 16000 / r.rate), pcm = new Float32Array(n); for (let i = 0; i < n; i++) pcm[i] = r.pcm[Math.floor(i * r.rate / 16000)];
+    t = Date.now(); out.heard = await voiceCall('hear', { pcm }); out.hearMs = Date.now() - t; out.ok = /village/i.test(out.heard) && /fog/i.test(out.heard);
+  } catch (e) { out.error = e.message; }
+  fs.writeFileSync(file, JSON.stringify(out, null, 1)); app.exit(out.ok ? 0 : 1);
+}
 
 // ---------- media generation connectors (your own keys). Endpoints/models are editable in Settings, Generation.
 const b64 = (dataUrl) => { const m = String(dataUrl).match(/^data:([^;]+);base64,(.*)$/); return m ? { mime: m[1], data: m[2] } : null; };

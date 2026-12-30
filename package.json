@@ -1,7 +1,7 @@
 {
   "name": "ai-film-studio",
   "productName": "Raw Ai Director",
-  "version": "0.9.3",
+  "version": "0.10.0",
   "description": "Script to shot list to 3D previz to AI video prompts.",
   "main": "electron/main.cjs",
   "type": "module",
@@ -23,7 +23,14 @@
       "electron/**",
       "platforms/**",
       "build/icon.png",
-      "package.json"
+      "package.json",
+      "!node_modules/onnxruntime-web/**",
+      "!node_modules/@huggingface/transformers/{src,types}/**",
+      "!node_modules/@huggingface/transformers/dist/*.{map,wasm}",
+      "!node_modules/@huggingface/transformers/dist/{ort-*,transformers.js,transformers.min.js,transformers.web*,transformers.node.min.*}",
+      "!node_modules/phonemizer/src/**",
+      "!node_modules/kokoro-js/dist/kokoro.web.js",
+      "!node_modules/kokoro-js/voices/!(af_heart|af_bella|af_nicole|bf_emma|am_michael|am_fenrir|bm_george).bin"
     ],
     "directories": {
       "output": "release",
@@ -34,21 +41,35 @@
         "nsis"
       ],
       "icon": "build/icon.png",
-      "artifactName": "Raw-Ai-Director-Setup.${ext}"
+      "artifactName": "Raw-Ai-Director-Setup.${ext}",
+      "files": [
+        "!node_modules/onnxruntime-node/bin/napi-v3/darwin/**",
+        "!node_modules/onnxruntime-node/bin/napi-v3/linux/**",
+        "!node_modules/onnxruntime-node/bin/napi-v3/win32/arm64/**"
+      ]
     },
     "mac": {
       "target": [
         "dmg"
       ],
       "icon": "build/icon.png",
-      "category": "public.app-category.video"
+      "category": "public.app-category.video",
+      "files": [
+        "!node_modules/onnxruntime-node/bin/napi-v3/win32/**",
+        "!node_modules/onnxruntime-node/bin/napi-v3/linux/**"
+      ]
     },
     "linux": {
       "target": [
         "AppImage"
       ],
       "icon": "build/icon.png",
-      "category": "AudioVideo"
+      "category": "AudioVideo",
+      "files": [
+        "!node_modules/onnxruntime-node/bin/napi-v3/win32/**",
+        "!node_modules/onnxruntime-node/bin/napi-v3/darwin/**",
+        "!node_modules/onnxruntime-node/bin/napi-v3/linux/arm64/**"
+      ]
     },
     "nsis": {
       "oneClick": true,
@@ -64,14 +85,21 @@
         "repo": "ai-film-studio",
         "releaseType": "draft"
       }
+    ],
+    "asarUnpack": [
+      "node_modules/onnxruntime-node/**",
+      "node_modules/sharp/**",
+      "node_modules/@img/**"
     ]
   },
   "dependencies": {
+    "@huggingface/transformers": "3.8.1",
     "@mediapipe/tasks-vision": "1.2.3",
     "cross-spawn": "^7.0.6",
     "electron-updater": "^6.8.11",
     "fflate": "^0.8.3",
     "immer": "^10.2.0",
+    "kokoro-js": "1.2.1",
     "mp4-muxer": "^5.2.2",
     "webm-muxer": "^5.1.4"
   },

@@ -51,6 +51,21 @@ npm run dist:linux   # Linux AppImage
 
 Composition goes into the prompt: the app projects your 3D blocking through the lens and writes things like *"Noor frame left, foreground, facing camera; Elias frame right, background, in profile."*
 
+## Talk to it
+
+The fastest way to work: open a location in the **3D location editor**, or go to **Direct shot by shot**, click the **orb** at the bottom right, and just talk. It is one ongoing conversation with your own Claude: it answers out loud, remembers what you said, and builds in front of you while it speaks. Change your mind in the middle of a sentence, or talk over it; it stops, listens and goes on from there. **Type** starts the same conversation without the microphone.
+
+- **Build a place by talking:** *"a foggy fishing village at dawn, everybody left, one lit window"*, then *"lonelier"*, *"lower sun, coming towards us"*, *"what if the church is crooked?"*. It shapes the land, builds houses, boats and props from scratch, scatters trees and stones, sets the sun, sky, mist and lamps, looks at the result with its own eyes and fixes what is wrong.
+- **Direct a shot by talking:** *"she comes in slowly, stops, looks back at the door"*, *"closer, and lower, he should feel small"*, *"start on her hands, drift up to her face"*. It places and animates people pose by pose, operates the camera, lights the scene and plays the shot for you. *"Good, keep it, next moment"* adds the shot and moves on. The 3D view fills the window beside the conversation; **Show all controls** brings the full page back. People stand on what is under them (a jetty, a deck, stairs), and a lantern or candle in a hand really lights the scene.
+- **Think out loud:** ask for ideas (*"give me three ways to shoot this"*). It has opinions, and it changes nothing when you are only talking.
+- **Point:** switch on **Point** and draw on the 3D view while you talk: circle a thing (*"get rid of this"*), tap a spot (*"put a well here"*), draw an arrow (*"she walks like this"*). Right-drag and the wheel still move the view. You can also just move the view around while you speak: it sees where you went.
+- **Notes:** switch on **Notes** to walk through the set or the shot like after a rehearsal: everything you say becomes a numbered note, with what you pointed at. Then press **Do all** or say *"go ahead"*. Each note gets a tick and a word on what was done; the round arrow next to a note sends it back when it isn't right yet.
+- **Camera and Picture:** with **Camera** on, it sees your webcam while you talk: show a gesture, how someone should stand, a sketch on paper. **Picture** (or paste, or drop) shows it a reference image. Pictures go to your AI engine only together with something you say; when Camera is off, nothing is taken.
+- **Undo:** say *"undo"*, or press Ctrl+Z: everything from one answer is one step.
+- **Voice** (the gear): a natural voice and speech recognition that run **on your own computer**, free and private (about 180 MB, downloaded once when you first start talking), or OpenAI and ElevenLabs voices with your own key, or the computer's own voice. **How it thinks** trades speed for care.
+
+The live conversation needs Claude Code as the AI engine. With another engine it still works, only slower: each answer arrives in one piece. Conversations and notes last until you close the app; what was built is part of the project.
+
 ## Directing shot by shot
 
 **Shots → Direct shot by shot** (or **Direct** on one scene) goes through the script one moment at a time, each action line or line of dialogue in turn, and shows how many moments already have a shot.
@@ -210,4 +225,6 @@ tools/build_mannequins.py  rebuilds them from MakeHuman's CC0 data
 ```
 
 ## Credits
+The on-device voice is [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M) (Apache 2.0) and the speech recognition is OpenAI's [Whisper](https://huggingface.co/openai/whisper-base) (Apache 2.0), run with [Transformers.js](https://github.com/huggingface/transformers.js) and ONNX Runtime (MIT). Kokoro's pronunciation uses [phonemizer.js](https://github.com/xenova/phonemizer.js), which contains [eSpeak NG](https://github.com/espeak-ng/espeak-ng) (GPL 3.0).
+
 The default mannequins are built from the [MakeHuman](https://github.com/makehumancommunity/makehuman) base mesh, body targets, skeleton and skin weights, which MakeHuman released under CC0 1.0. Models you download from Sketchfab keep their own Creative Commons licences; their credits are listed in `credits.txt` when you export.

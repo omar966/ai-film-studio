@@ -15,9 +15,18 @@ export const locationSet = (project, sceneId) => {
   const loc = project.bible.locations.find((l) => l.id === sc?.locationId);
   if (!loc) return null;
   const st = loc.set || {};
-  if (!loc.setModel && !st.props?.length && !st.w && !st.terrain && !st.projectors?.length) return null;
-  return { ...(loc.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3.2 } : undefined, props: st.props || [], terrain: st.terrain || null, backdrop: loc.backdrop || null, fog: st.fog ?? 1, projectors: st.projectors?.length ? st.projectors : undefined };
+  if (!loc.setModel && !st.props?.length && !st.w && !st.terrain && !st.projectors?.length && !st.atmo && !st.scatter?.length && !st.lights?.length) return null;
+  return { ...(loc.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3.2 } : undefined, props: st.props || [], terrain: st.terrain || null, backdrop: loc.backdrop || null, fog: st.fog ?? 1, projectors: st.projectors?.length ? st.projectors : undefined, ...setExtras(st, atmoFits(project, loc, sc)) };
 };
+export const setExtras = (st, sky = true) => ({ ...(st.atmo && sky ? { atmo: st.atmo } : {}), ...(st.scatter?.length ? { scatter: st.scatter } : {}), ...(st.lights?.length ? { lights: st.lights } : {}), ...(st.surfaces ? { surfaces: st.surfaces } : {}) });
+// A location's own sky is made for one time of day. It is used in every scene there, unless the script sets scenes
+// at different times: then only in the scenes at its own time (the others keep the look's light).
+const bucket = (t = '') => (/NIGHT|EVENING|MIDNIGHT/i.test(t) ? 'night' : /DAWN|SUNRISE|MORNING/i.test(t) ? 'dawn' : /DUSK|SUNSET|MAGIC/i.test(t) ? 'dusk' : 'day');
+function atmoFits(project, loc, scene) {
+  if (!loc.set?.atmo) return false;
+  const times = new Set(project.scenes.filter((s) => s.locationId === loc.id).map((s) => bucket(s.time)));
+  return times.size < 2 || !times.has(loc.set.atmo.time) || bucket(scene.time) === loc.set.atmo.time;
+}
 // Ground height function for a scene's location (terrain), or null on flat ground
 export const groundFor = (project, sceneId) => { const t = locationSet(project, sceneId)?.terrain; return t ? (x, z) => terrainHeight(t, x, z) : null; };
 export const withGround = (project, sceneId, layout) => { const g = groundFor(project, sceneId); return g && layout ? { ...layout, groundAt: g } : layout; };

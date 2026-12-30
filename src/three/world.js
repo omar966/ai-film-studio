@@ -9,6 +9,8 @@ import { instantiateMannequin, loadMannequin, mannequinReady, mannequinFailed } 
 import { environmentFor, makeLight, placeLight } from './lighting.js';
 import { buildTerrain, terrainHeight } from './terrain.js';
 import { Projection } from './projection.js';
+import { skyTexture } from './sky.js';
+import { buildScatter } from './scatter.js';
 
 // JSON for change checks, with long strings (images, sculpt grids) shortened
 export const liteJSON = (v) => JSON.stringify(v ?? null, (k, x) => (typeof x === 'string' && x.length > 200 ? `${x.length}:${x.slice(0, 48)}:${x.slice(-48)}` : k === 'live' ? undefined : x));
@@ -142,7 +144,7 @@ function placeholderProp() {
   return g;
 }
 
-function timeOfDay(time = '') {
+export function timeOfDay(time = '') {
   const t = time.toUpperCase();
   if (/NIGHT|EVENING|MIDNIGHT/.test(t)) return 'night';
   if (/DAWN|SUNRISE|MORNING/.test(t)) return 'dawn';
@@ -175,11 +177,12 @@ export class World {
 
   // set + lighting depend on look + interior/exterior + time
   setEnvironment({ look, intExt = 'INT', time = 'DAY', set = null }) {
+    this.setLights = set?.lights || []; // the location's own lamps, drawn by setLighting
     const room = set?.room || { w: 14, d: 14, h: 3.4 };
     const setReady = set?.modelId ? !!getLoaded(set.modelId) : false;
     if (set?.modelId && !setReady) loadModel(set.modelId).then((r) => r && !r.error && this.onAsset?.());
     const propsReady = (set?.props || []).every((p) => p.type !== 'model' || getLoaded(p.modelId));
-    const sig = `${look.id}|${(look.palette || []).join('')}|${intExt}|${time}|${set?.modelId || ''}|${set?.size || ''}|${setReady}|${JSON.stringify(room)}|${JSON.stringify(set?.props || [])}|${propsReady}|${liteJSON(set?.terrain || null)}|${JSON.stringify((set?.projectors || []).map((q) => [q.id, q.cam, q.on, q.dataUrl?.length]))}|${set?.yaw || 0}|${JSON.stringify(set?.offset || null)}|${set?.hideRoom ? 1 : 0}|${set?.fog ?? 1}|${set?.backdrop ? `${set.backdrop.keep3d ? 'k' : ''}${JSON.stringify(set.backdrop.cam || '')}${set.backdrop.mode}:${set.backdrop.dataUrl?.length}:${set.backdrop.dist || 0}:${set.backdrop.scale || 1}:${this.backdropTex.has(set.backdrop.dataUrl)}` : ''}`;
+    const sig = `${look.id}|${(look.palette || []).join('')}|${intExt}|${time}|${set?.modelId || ''}|${set?.size || ''}|${setReady}|${JSON.stringify(room)}|${JSON.stringify(set?.props || [])}|${propsReady}|${liteJSON(set?.terrain || null)}|${JSON.stringify((set?.projectors || []).map((q) => [q.id, q.cam, q.on, q.dataUrl?.length]))}|${set?.yaw || 0}|${JSON.stringify(set?.offset || null)}|${set?.hideRoom ? 1 : 0}|${set?.fog ?? 1}|${JSON.stringify([set?.atmo || 0, set?.scatter || 0, set?.surfaces || 0])}|${set?.backdrop ? `${set.backdrop.keep3d ? 'k' : ''}${JSON.stringify(set.backdrop.cam || '')}${set.backdrop.mode}:${set.backdrop.dataUrl?.length}:${set.backdrop.dist || 0}:${set.backdrop.scale || 1}:${this.backdropTex.has(set.backdrop.dataUrl)}` : ''}`;
     if (sig === this.sig) return;
     this.sig = sig;
     const tod = timeOfDay(time);
@@ -202,6 +205,27 @@ export class World {
     this.key.position.set(Math.cos(elev * DEG) * Math.sin(az * DEG) * 20, Math.sin(elev * DEG) * 20, Math.cos(elev * DEG) * Math.cos(az * DEG) * 20);
     this.fill.color.set(look.fill); this.fill.intensity = night ? 0.9 : 0.55;
     this.fill.position.set(-12, 6, -8);
+    const atmo = set?.atmo;
+    if (atmo) { // the location's own sky and light instead of the look's
+      const sun = atmo.sun || {}, a2 = (sun.dir ?? 35) * DEG, e2 = Math.max(1, sun.height ?? 45) * DEG;
+      if (ext) {
+        this.scene.background = skyTexture(atmo);
+        const hz2 = atmo.haze ?? 1; this.scene.fog = hz2 > 0 ? new THREE.Fog(new THREE.Color(atmo.hazeColor || atmo.horizon), 60 / hz2, 320 / hz2) : null;
+      } else if (atmo.haze) this.scene.fog = new THREE.Fog(new THREE.Color(atmo.hazeColor || atmo.horizon), 6 / atmo.haze, 60 / atmo.haze);
+      this.hemi.color.set(atmo.top).lerp(new THREE.Color(atmo.horizon), 0.6); this.hemi.intensity = (atmo.ambient ?? 0.8) * 1.5;
+      this.key.color.set(sun.color || '#ffffff'); this.key.intensity = (sun.power ?? 1) * 2.4;
+      const D = ext ? 70 : 20;
+      this.key.position.set(Math.cos(e2) * Math.sin(a2) * D, Math.sin(e2) * D, Math.cos(e2) * Math.cos(a2) * D);
+      this.fill.color.set(atmo.fill || '#cdd6e6'); this.fill.intensity = 0.55 * Math.min(1.5, atmo.ambient ?? 0.8);
+      this.fill.position.set(-this.key.position.x, 7, -this.key.position.z);
+    }
+    { // a location with its own sun gets shadows over the whole acting area, not just the middle
+      const wide = !!atmo && ext, r = wide ? 34 : 12, sc = this.key.shadow;
+      if (sc.camera.right !== r) {
+        Object.assign(sc.camera, { left: -r, right: r, top: r, bottom: -r, near: 0.5, far: wide ? 170 : 60 }); sc.camera.updateProjectionMatrix();
+        sc.mapSize.set(wide ? 2048 : 1024, wide ? 2048 : 1024); sc.normalBias = wide ? 0.06 : 0; sc.map?.dispose(); sc.map = null;
+      }
+    }
     this.lookLevels = { key: this.key.intensity, fill: this.fill.intensity, hemi: this.hemi.intensity };
     this.bgLook = this.scene.background;
     this.litSig = '';
@@ -225,6 +249,10 @@ export class World {
       const floor = new THREE.Mesh(new THREE.PlaneGeometry(RW, RD), groundMat);
       floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; this.setGroup.add(floor);
       const wallMat = new THREE.MeshStandardMaterial({ color: new THREE.Color(look.palette[3] || '#777').lerp(new THREE.Color(look.palette[4] || '#bbb'), 0.5), roughness: 0.9, side: THREE.FrontSide });
+      const sf = set?.surfaces || {};
+      if (sf.floor) floor.material = new THREE.MeshStandardMaterial({ color: sf.floor, roughness: 0.9 });
+      if (sf.wall) wallMat.color.set(sf.wall);
+      if (sf.ceiling) { const c = new THREE.Mesh(new THREE.PlaneGeometry(RW, RD), new THREE.MeshStandardMaterial({ color: sf.ceiling, roughness: 0.95 })); c.rotation.x = Math.PI / 2; c.position.y = RH; this.setGroup.add(c); } // seen from inside only
       const wall = (w, x, z, ry) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, RH), wallMat); m.position.set(x, RH / 2, z); m.rotation.y = ry; m.receiveShadow = true; this.setGroup.add(m); };
       wall(RW, 0, -RD / 2, 0); wall(RD, -RW / 2, 0, Math.PI / 2); wall(RD, RW / 2, 0, -Math.PI / 2); wall(RW, 0, RD / 2, Math.PI);
       const grid = new THREE.GridHelper(Math.max(RW, RD), Math.round(Math.max(RW, RD)), '#000000', '#000000');
@@ -268,6 +296,10 @@ export class World {
       o.userData.setPieceId = p.id;
       this.setGroup.add(o);
     }
+    for (const q of set?.scatter || []) {
+      const o = buildScatter(q, { terrain: this.terrain, pieces: set.props || [], make: (t) => makeProp(t, look.palette) });
+      o.userData.setPieceId = q.id; this.setGroup.add(o);
+    }
     if (setReady) {
       const m = instantiate(set.modelId, { size: set.size || 14 });
       if (m) { m.rotation.y = ((set.yaw || 0) * Math.PI) / 180; if (set.offset) m.position.set(set.offset.x || 0, set.offset.y || 0, set.offset.z || 0); this.setGroup.add(m); }
@@ -294,7 +326,9 @@ export class World {
   // Scene lighting: environment (HDRI), how much of the look's default light to keep, and custom lights.
   setLighting(renderer, lighting = {}, onReady) {
     const env = lighting.env || { preset: 'look' };
-    const lights = lighting.lights || [];
+    // the location's lamps stand on its ground and have no handles in the shot views
+    const lamps = (this.setLights || []).map((l) => { const g = this.groundAt(l.x, l.z); return { type: 'point', ...l, id: `set:${l.id}`, y: g + (l.y ?? 2), tx: l.tx ?? l.x, ty: l.ty ?? g, tz: l.tz ?? l.z, lamp: true }; });
+    const lights = [...(lighting.lights || []), ...lamps];
     const k = lighting.lookLights ?? 1;
     this.key.intensity = this.lookLevels.key * k;
     this.fill.intensity = this.lookLevels.fill * k;
@@ -313,7 +347,7 @@ export class World {
       let o = this.lights.get(L.id);
       if (!o || o.userData.sig !== sig) {
         if (o) { this.lightGroup.remove(o); o.userData.light.target?.removeFromParent(); }
-        o = makeLight(L); o.userData.sig = sig;
+        o = makeLight(L); o.userData.sig = sig; if (L.lamp) { o.userData.kind = 'setlamp'; o.userData.gizmo.visible = false; }
         this.lights.set(L.id, o); this.lightGroup.add(o);
       }
       placeLight(o, L);
@@ -358,7 +392,7 @@ export class World {
         obj.userData = { ...obj.userData, kind: 'prop', id: p.id, type: p.type, psig };
         this.props.set(p.id, obj); this.dynGroup.add(obj);
       }
-      obj.position.set(p.x, this.groundAt(p.x, p.z), p.z); obj.rotation.y = p.rot || 0; if (p.type !== 'model') obj.scale.setScalar(p.scale || 1);
+      obj.position.set(p.x, this.groundAt(p.x, p.z) + (p.y || 0), p.z); obj.rotation.y = p.rot || 0; if (p.type !== 'model') obj.scale.setScalar(p.scale || 1);
     }
   }
 }

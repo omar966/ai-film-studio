@@ -1,6 +1,6 @@
 // Full-screen 3D location editor: move / turn / scale set pieces, add new ones, sculpt and paint the ground,
 // and project photos or AI-painted views onto the set (camera projection).
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore, update } from '../store.js';
 import { Btn, Icon } from './ui.jsx';
 import { LocEditor } from '../three/locEditor.js';
@@ -13,6 +13,9 @@ import { paintLocationView, imageReady } from '../ai/media.js';
 import { prepImage } from '../script/importer.js';
 import { api } from '../api.js';
 import { uid } from '../script/parse.js';
+import { setExtras } from '../three/lighting.js';
+import { TalkDock } from './TalkDock.jsx';
+import { locationTalk } from '../talk/locationTalk.js';
 import { titleCase } from '../export/promptBuilder.js';
 
 const NOT_PIECES = new Set(['hdri', 'image', 'video', 'character', 'audio', 'mannequin']);
@@ -28,7 +31,7 @@ const TOOLS = [
 const worldSet = (loc) => {
   const st = loc.set || {};
   const bd = loc.backdrop?.mode === 'matched' ? { ...loc.backdrop, keep3d: true } : loc.backdrop || null;
-  return { ...(loc.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3.2 } : undefined, props: st.props || [], terrain: st.terrain || null, backdrop: bd, fog: st.fog ?? 1, projectors: st.projectors?.length ? st.projectors : undefined };
+  return { ...(loc.setModel || {}), room: st.w ? { w: st.w, d: st.d, h: st.h || 3.2 } : undefined, props: st.props || [], terrain: st.terrain || null, backdrop: bd, fog: st.fog ?? 1, projectors: st.projectors?.length ? st.projectors : undefined, ...setExtras(st) };
 };
 
 export function LocationEditor3D({ locationId, onClose, startCam = null }) {
@@ -71,7 +74,7 @@ export function LocationEditor3D({ locationId, onClose, startCam = null }) {
         if (Math.abs(p.scaleFactor - 1) > 1e-3) { if (q.type === 'model') q.size = +((q.size || 1.5) * p.scaleFactor).toFixed(3); else q.scale = +((q.scale || 1) * p.scaleFactor).toFixed(3); }
       }),
       onPlace: (piece, more) => { const id = uid('sp'); if (!more) pendingSel.current = id; setS((s) => { s.props.push({ id, ...piece }); }); if (!more) { setToolS('select'); setPlacing(null); } },
-      onDelete: (id) => { setS((s) => { s.props = s.props.filter((y) => y.id !== id); }); e.select(null); },
+      onDelete: (id) => { setS((s) => { s.props = s.props.filter((y) => y.id !== id); if (s.scatter) s.scatter = s.scatter.filter((y) => y.id !== id); }); e.select(null); },
       onDuplicate: (id) => dup(id),
       onTerrain: (work) => setS((s) => {
         const t = { ...(s.terrain || {}) };
@@ -91,10 +94,12 @@ export function LocationEditor3D({ locationId, onClose, startCam = null }) {
     ed.current.setData({ set: worldSet(loc), look, intExt: ext ? 'EXT' : 'INT' });
     if (pendingSel.current) { ed.current.select(pendingSel.current); pendingSel.current = null; }
   }, [loc, look]);
+  const talk = useMemo(() => locationTalk({ locationId, editor: () => ed.current }), [locationId]);
   useEffect(() => { ed.current?.setFrameAspect(tool === 'project' ? align?.aspect || 16 / 9 : null); }, [tool, align?.aspect]);
   if (!loc) return null;
 
   const st = loc.set || {};
+  const selS = (st.scatter || []).find((p) => p.id === sel);
   const selP = (st.props || []).find((p) => p.id === sel);
   const setTool = (t) => { setToolS(t); setPlacing(null); ed.current?.setTool(t === 'project' ? 'select' : t); if (t !== 'project') setAlign(null); };
   const setBrush = (patch) => { const b = { ...brush, ...patch }; setBrushS(b); ed.current?.setBrush(b); };
@@ -106,6 +111,7 @@ export function LocationEditor3D({ locationId, onClose, startCam = null }) {
     setS((s) => { s.props.push({ ...structuredClone(p), id: nid, x: +(p.x + 0.6).toFixed(2), z: +(p.z + 0.6).toFixed(2) }); });
   };
   const patchSel = (fn) => setS((s) => { const q = s.props.find((y) => y.id === sel); if (q) fn(q); });
+  const patchScatter = (fn) => setS((s) => { const q = (s.scatter || []).find((y) => y.id === sel); if (q) fn(q); });
   const pieces = library.filter((m) => !NOT_PIECES.has(m.kind));
 
   // ---- projection
@@ -140,6 +146,18 @@ export function LocationEditor3D({ locationId, onClose, startCam = null }) {
   const addGround = () => setS((s) => { s.terrain = { ground: 'grass', roughness: 0.2, features: [], ...(s.terrain || {}) }; });
 
   const panel = () => {
+    if (tool === 'select' && selS) return (
+      <div className="col" style={{ gap: 8 }}>
+        <b>{selS.label || selS.type}</b>
+        {selS.line
+          ? <><label className="small muted">One every {(selS.spacing || 4).toFixed(1)} m</label><input type="range" min="0.5" max="20" step="0.5" value={selS.spacing || 4} onChange={(e) => patchScatter((q) => { q.spacing = Number(e.target.value); })} /></>
+          : <><label className="small muted">How many: {selS.count}</label><input type="range" min="1" max="400" step="1" value={selS.count || 30} onChange={(e) => patchScatter((q) => { q.count = Number(e.target.value); })} /></>}
+        <div className="row" style={{ gap: 4 }}>
+          <Btn sm icon="refresh" onClick={() => patchScatter((q) => { q.seed = (q.seed || 1) + 1; })} title="Same amount, other places">Shuffle</Btn>
+          <Btn sm kind="ghost danger" icon="trash" onClick={() => { setS((s) => { s.scatter = s.scatter.filter((y) => y.id !== sel); }); ed.current.select(null); }}>Delete</Btn>
+        </div>
+      </div>
+    );
     if (tool === 'select') return selP ? (
       <div className="col" style={{ gap: 8 }}>
         <b>{selP.label || PROP_TYPES.find((x) => x.id === selP.type)?.label || selP.type}</b>
@@ -235,6 +253,7 @@ export function LocationEditor3D({ locationId, onClose, startCam = null }) {
         <div className="loced-side">{panel()}</div>
         <div className="loced-view" ref={box}>
           {align && frame && <img src={align.dataUrl} alt="" style={{ position: 'absolute', left: frame.x, top: frame.y, width: frame.w, height: frame.h, opacity: align.opacity, pointerEvents: 'none' }} />}
+          <TalkDock adapter={talk} />
           <div className="loced-help small">Left-drag: orbit · Middle-drag: pan · Wheel: zoom · Right-drag: look (+ W A S D Q E to fly, Shift faster) · F: frame · Del: delete · Ctrl+D: duplicate</div>
         </div>
       </div>

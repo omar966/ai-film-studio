@@ -32,6 +32,23 @@ contextBridge.exposeInMainWorld('api', {
   ttsSpeak: (a) => ipcRenderer.invoke('tts:speak', a),
   elevenVoices: () => ipcRenderer.invoke('eleven:voices'),
   elevenSpeak: (a) => ipcRenderer.invoke('eleven:speak', a),
+  openaiSpeak: (a) => ipcRenderer.invoke('openai:speak', a),
+  // live conversation
+  talk: {
+    start: (a) => ipcRenderer.invoke('talk:start', a),
+    send: (a) => ipcRenderer.invoke('talk:send', a),
+    interrupt: (id) => ipcRenderer.invoke('talk:interrupt', id),
+    stop: (id) => ipcRenderer.invoke('talk:stop', id),
+    onEvent: (cb) => { const h = (_e, m) => cb(m); ipcRenderer.on('talk:event', h); return () => ipcRenderer.removeListener('talk:event', h); },
+  },
+  // the free on-device voice
+  voice: {
+    state: () => ipcRenderer.invoke('voice:state'),
+    load: () => ipcRenderer.invoke('voice:load'),
+    hear: (a) => ipcRenderer.invoke('voice:hear', a),
+    say: (a) => ipcRenderer.invoke('voice:say', a),
+    onState: (cb) => { const h = (_e, m) => cb(m); ipcRenderer.on('voice:state', h); return () => ipcRenderer.removeListener('voice:state', h); },
+  },
   // media generation and speech recognition
   genImage: (a) => ipcRenderer.invoke('gen:image', a),
   genVideoCreate: (a) => ipcRenderer.invoke('gen:videoCreate', a),

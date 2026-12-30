@@ -4,6 +4,7 @@ import { useStore, update, getProject } from '../store.js';
 import { LOOKS, CAMERA_STYLES, COVERAGE, PACING, LENS_FEEL, TEXTURES, ASPECTS, GENRES, SHOT_SIZES, ANGLES, MOVEMENTS, lookById } from '../film/vocab.js';
 import { POSES } from '../three/rig.js';
 import { ENV_PRESETS, LIGHT_SETUPS, buildSetup, heightsOf, locationSet } from '../three/lighting.js';
+import { scatterWords } from '../three/scatter.js';
 import { describeTerrain, TERRAIN_FEATURES, GROUNDS } from '../three/terrain.js';
 import { TOOL_DOCS, sceneState, applyTools } from './sceneTools.js';
 import { PROP_TYPES } from '../film/vocab.js';
@@ -496,7 +497,7 @@ function focusText(p, scene) {
 function roomText(p, scene) {
   const set = locationSet(p, scene.id);
   const fixed = (set?.props || []).map((x) => `${x.type === 'custom' ? `${x.label || 'structure'} (${x.foot ? `${x.foot[0]} x ${x.foot[1]} m` : 'built'}${x.foot?.[2] ? `, ${x.foot[2]} m tall` : ''})` : x.label ? `${x.label} (${x.type})` : x.type} at x=${x.x} z=${x.z}`).join('; ');
-  const room = scene.intExt.startsWith('EXT') ? `This is an exterior; keep the action within about 15 m of the origin.${set?.terrain ? ` Terrain: ${describeTerrain(set.terrain)}. Keep people on dry, walkable ground (never in water or over a cliff edge unless the scene says so).` : ''}`
+  const room = scene.intExt.startsWith('EXT') ? `This is an exterior; keep the action within about 15 m of the origin.${set?.scatter?.length ? ` Scattered there: ${set.scatter.map(scatterWords).join('; ')}.` : ''}${set?.terrain ? ` Terrain: ${describeTerrain(set.terrain)}. Keep people on dry, walkable ground (never in water or over a cliff edge unless the scene says so).` : ''}`
     : `This is an interior room ${set?.room?.w || 14} m wide x ${set?.room?.d || 14} m deep centred on the origin (walls at x = ±${(set?.room?.w || 14) / 2} and z = -${(set?.room?.d || 14) / 2}); keep the action inside it.`;
   return `${room}${fixed ? ` The location's built set (fixed, do not add these again): ${fixed}.` : ''}`;
 }
@@ -782,7 +783,7 @@ export async function autoBlockLocation(locationId, { force = false, onScene } =
 // 11) Poses: enhance a pose, make one from words, and AI in-betweens between key poses
 const v3a = (v) => (v ? [+v.x.toFixed(2), +v.y.toFixed(2), +v.z.toFixed(2)] : [0, 1, 0]);
 const poseJSON = (pose) => { const d = dirsOf(pose); return Object.fromEntries(SEGMENTS.map((k) => [k, v3a(d[k])])); };
-const POSE_RULES = () => `POSE FORMAT: limb DIRECTIONS (unit vectors) in the character's own body space: x = the character's own LEFT, y = up, z = forward (the way the character faces).
+export const POSE_RULES = () => `POSE FORMAT: limb DIRECTIONS (unit vectors) in the character's own body space: x = the character's own LEFT, y = up, z = forward (the way the character faces).
 Segments: spine (hips to neck), head (neck to top of head), upperArmL/upperArmR (shoulder to elbow), lowerArmL/lowerArmR (elbow to wrist), upperLegL/upperLegR (hip to knee), lowerLegL/lowerLegR (knee to ankle). L = the character's own left side.
 Feet are put on the ground automatically, so a kneeling or sitting pose just needs the leg directions.
 Optional "twist": degrees a segment turns around its own length. Use it for the head turning: {"head": 40} = looks to their own left, {"head": -40} = to their own right. "spine": 25 twists the chest to their own left. Tilt the head up/down/sideways with the head direction instead.
@@ -853,14 +854,14 @@ end.forward / end.left: metres they travel (own forward and own left; negative =
   return { pose: start, hold, end: endFrom(r.end, start, text) };
 }
 // a pose from the AI's JSON ({ label, ground, dirs, twist }), missing limbs taken from fb
-function poseFrom(x, fb, text) {
+export function poseFrom(x, fb, text) {
   if (!x || typeof x !== 'object' || !x.dirs) return null;
   const ground = POSES.some((q) => q.id === x.ground) ? x.ground : typeof fb === 'string' ? fb : fb?.ground || 'stand';
   const out = { custom: validDirs(x.dirs, fb), ground, label: String(x.label || text).slice(0, 60) };
   const tw = cleanTwist(x.twist); if (tw) out.twist = tw;
   return out;
 }
-function holdFrom(h) {
+export function holdFrom(h) {
   const hold = {};
   for (const side of ['R', 'L']) { const id = String(h?.[side] || '').toLowerCase(); if (HAND_PROPS.some((x) => x.id === id)) hold[side] = { item: id }; }
   return hold;

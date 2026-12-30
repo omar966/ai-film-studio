@@ -276,3 +276,58 @@ textarea.json { font-family: var(--mono); font-size: 12px; min-height: 420px; wh
 .edtile:hover { border-color: var(--line2); }
 .edtile.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .edtile .swatch { width: 10px; height: 10px; border-radius: 3px; flex: none; }
+
+/* talking to the app */
+.talk { position: absolute; right: 14px; bottom: 14px; width: 372px; max-width: calc(100% - 28px); max-height: calc(100% - 28px); display: flex; flex-direction: column; gap: 8px; background: #10131bee; border: 1px solid var(--line2); border-radius: 18px; padding: 10px 12px; z-index: 40; box-shadow: 0 10px 34px #000a; backdrop-filter: blur(8px); color: var(--text); }
+.talk.dock { position: fixed; right: 22px; bottom: 44px; z-index: 5500; }
+.talkbar { display: flex; align-items: center; gap: 10px; }
+.talkmain { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.talkmain b { font-size: 13px; }
+.talkmain .inp { padding: 5px 9px; font-size: 13px; }
+.talkico { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 4px; display: grid; place-items: center; border-radius: 6px; }
+.talkico:hover { color: var(--text); background: var(--panel2); }
+.orb { --lv: 0; --c1: #f5b544; --c2: #ff7a59; width: 54px; height: 54px; flex: none; border: 0; background: none; padding: 0; cursor: pointer; display: grid; place-items: center; border-radius: 50%; }
+.orb:disabled { opacity: 0.5; cursor: default; }
+.orb span { width: 42px; height: 42px; border-radius: 50%; background: radial-gradient(circle at 32% 28%, #fff8 0, transparent 42%), radial-gradient(circle at 60% 70%, var(--c2), var(--c1) 75%); transform: scale(calc(0.86 + var(--lv) * 0.42)); box-shadow: 0 0 calc(8px + var(--lv) * 34px) color-mix(in srgb, var(--c1) 70%, transparent); transition: background 0.3s; }
+.orb.listening, .orb.hearing, .orb.writing { --c1: #60a5fa; --c2: #34d3c0; }
+.orb.idle { --c1: #6b7487; --c2: #3b4254; }
+.orb.thinking span, .orb.writing span, .orb.starting span { animation: orbthink 1.1s ease-in-out infinite; }
+.orb.working { --c1: #a78bfa; --c2: #f472b6; }
+.orb.working span { animation: orbthink 0.75s ease-in-out infinite; }
+@keyframes orbthink { 50% { transform: scale(0.72); filter: brightness(1.25); } }
+@media (prefers-reduced-motion: reduce) { .orb span { animation: none !important; } }
+.talklog { overflow-y: auto; min-height: 60px; max-height: min(44vh, 420px); display: flex; flex-direction: column; gap: 8px; padding-right: 4px; }
+.tl { font-size: 13.5px; line-height: 1.45; max-width: 92%; }
+.tl.you { align-self: flex-end; color: var(--accent); text-align: right; }
+.tl.partial { opacity: 0.65; }
+.tl .acts { display: flex; flex-wrap: wrap; gap: 3px 9px; margin-top: 3px; font-size: 11.5px; color: var(--dim); }
+.tl .acts .bad { color: var(--bad); }
+.talkerr { color: var(--bad); background: #f8717114; border-radius: 8px; padding: 6px 9px; }
+.talkprog { height: 5px; border-radius: 3px; background: var(--panel2); overflow: hidden; }
+.talkprog i { display: block; height: 100%; background: var(--accent); }
+.talkset { background: var(--panel2); border-radius: 12px; padding: 10px 12px; }
+.talktools { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.talktools > button { display: inline-flex; align-items: center; gap: 5px; background: var(--panel2); border: 1px solid var(--line); color: var(--muted); border-radius: 20px; padding: 3px 9px; font-size: 12px; cursor: pointer; }
+.talktools > button:hover { color: var(--text); }
+.talktools > button.on { color: #fff; background: #ff3d6e33; border-color: #ff3d6e; }
+.talktools .pend { margin-left: auto; font-size: 11.5px; color: #ff7a9c; display: inline-flex; align-items: center; gap: 2px; }
+.talktools .pend button { background: none; border: 0; color: inherit; cursor: pointer; padding: 2px; }
+.tl .shown { display: flex; gap: 4px; justify-content: flex-end; flex-wrap: wrap; margin-top: 4px; }
+.tl .shown img { height: 46px; border-radius: 5px; border: 1px solid var(--line2); }
+.talknotes { display: flex; flex-direction: column; gap: 5px; max-height: min(32vh, 300px); overflow-y: auto; background: #0b0d1299; border-radius: 10px; padding: 8px; }
+.tn { display: flex; gap: 7px; align-items: flex-start; font-size: 12.5px; }
+.tn .n { width: 19px; height: 19px; border-radius: 50%; background: #ff3d6e; color: #fff; font-weight: 700; font-size: 11px; display: grid; place-items: center; flex: none; }
+.tn.done .n { background: var(--good); color: #06240f; } .tn.done { opacity: 0.8; } .tn.sent .n { background: #a78bfa; }
+.tn img { width: 56px; border-radius: 4px; flex: none; }
+.tn textarea { width: 100%; background: none; border: 0; border-bottom: 1px solid var(--line); resize: none; font-size: 12.5px; padding: 0; outline: none; }
+.talkcam { position: relative; border-radius: 10px; overflow: hidden; background: #000; }
+.talkcam video { width: 100%; max-height: 170px; object-fit: cover; transform: scaleX(-1); display: block; }
+.talkcam span { position: absolute; left: 8px; bottom: 5px; color: #fffc; text-shadow: 0 1px 3px #000; }
+.talkcam .talkico { position: absolute; right: 4px; top: 4px; color: #fff; }
+.orb.noting { --c1: #ff3d6e; --c2: #ff9f6e; }
+.talk.room { top: 12px; right: 12px; bottom: 12px; width: 384px; max-height: none; border-radius: 14px; }
+.talk.room.small { top: auto; }
+.talk.room .talklog { flex: 1; max-height: none; }
+.talkbanner { background: #f4f0e8; color: #1c1a17; border-radius: 9px; padding: 7px 10px; font: 12.5px/1.45 "Courier New", monospace; max-height: 118px; overflow-y: auto; flex: none; }
+.talkbanner .small { font-family: var(--font); color: #7a7266; }
+.talk.room { background: #10131b; }

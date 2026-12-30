@@ -14,6 +14,8 @@ export const HAND_PROPS = [
   { id: 'pistol', label: 'Pistol', rot: [0, 0, 0], parts: [{ shape: 'box', size: [0.032, 0.11, 0.03], at: [0, -0.05, 0], color: '#27272a' }, { shape: 'box', size: [0.034, 0.19, 0.04], at: [0, 0.0, -0.035], color: '#18181b' }] },
   { id: 'knife', label: 'Knife', rot: [0, 0, 0], parts: [{ shape: 'box', size: [0.025, 0.1, 0.025], at: [0, -0.05, 0], color: '#3f2a1e' }, { shape: 'box', size: [0.004, 0.15, 0.028], at: [0, 0.05, 0], color: '#d4d4d8' }] },
   { id: 'sword', label: 'Sword', rot: [0, 0, 0], parts: [{ shape: 'cylinder', size: [0.035, 0.17, 0.035], at: [0, -0.08, 0], color: '#3f2a1e' }, { shape: 'box', size: [0.2, 0.03, 0.04], at: [0, 0.09, 0], color: '#a8a29e' }, { shape: 'box', size: [0.05, 0.82, 0.008], at: [0, 0.12, 0], color: '#e7e5e4' }] },
+  { id: 'lantern', label: 'Lantern', rot: [90, 0, 0], light: { color: '#ffb25e', power: 1.7, at: [0, -0.24, 0] }, parts: [{ shape: 'ring', size: [0.13, 0.13, 0.012], at: [0, -0.12, 0], color: '#2b2622' }, { shape: 'cone', size: [0.13, 0.06, 0.13], at: [0, -0.17, 0], color: '#2b2622' }, { shape: 'cylinder', size: [0.095, 0.13, 0.095], at: [0, -0.3, 0], color: '#ffd9a0', opacity: 0.45 }, { shape: 'capsule', size: [0.035, 0.08, 0.035], at: [0, -0.285, 0], color: '#ffb648', glow: 4 }, { shape: 'cylinder', size: [0.13, 0.03, 0.13], at: [0, -0.33, 0], color: '#2b2622' }, ...[0, 90, 180, 270].map((a) => ({ shape: 'cylinder', size: [0.008, 0.14, 0.008], at: [0.055 * Math.cos((a * Math.PI) / 180), -0.305, 0.055 * Math.sin((a * Math.PI) / 180)], color: '#2b2622' }))] },
+  { id: 'candle', label: 'Candle', rot: [90, 0, 0], light: { color: '#ffb25e', power: 0.9, at: [0, 0.17, 0] }, parts: [{ shape: 'cylinder', size: [0.03, 0.18, 0.03], at: [0, -0.06, 0], color: '#f3ead2' }, { shape: 'capsule', size: [0.014, 0.035, 0.014], at: [0, 0.125, 0], color: '#ffc061', glow: 4 }] },
   { id: 'torch', label: 'Flashlight', rot: [0, 0, 0], parts: [{ shape: 'cylinder', size: [0.04, 0.2, 0.04], at: [0, -0.07, 0], color: '#111827' }, { shape: 'cylinder', size: [0.06, 0.05, 0.06], at: [0, 0.13, 0], color: '#facc15' }] },
   { id: 'book', label: 'Book', rot: [90, 0, 0], parts: [{ shape: 'box', size: [0.035, 0.23, 0.16], at: [0, -0.115, -0.03], color: '#7c2d12' }] },
   { id: 'paper', label: 'Letter', rot: [0, 0, 0], parts: [{ shape: 'box', size: [0.21, 0.28, 0.003], at: [0, -0.04, 0], color: '#f5f5f4' }] },
@@ -45,6 +47,8 @@ export function syncHeld(g, hold, onAsset) {
     if (objs[side] && objs[side].userData.sig !== want) { g.remove(objs[side]); delete objs[side]; }
     if (want && !objs[side]) {
       const o = h.model ? heldModel(h.model) || new THREE.Group() : buildCustom(h.parts || handProp(h.item).parts);
+      const lit = !h.model && !h.parts && handProp(h.item)?.light; // lanterns and candles really light what is around them
+      if (lit) { const pl = new THREE.PointLight(lit.color, lit.power, 9, 1.35); pl.position.set(...lit.at); o.add(pl); }
       o.userData = { sig: want, heldBy: side };
       objs[side] = o; g.add(o);
     }

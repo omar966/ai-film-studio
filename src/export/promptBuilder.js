@@ -129,7 +129,8 @@ function motionText(project, shot) {
   try { const m = motionPhrases(project, shot, (t) => analyzeFrame(project, shot, t)); return m ? m.replace(/([^.])$/, '$1.') : ''; } catch (_) { return ''; }
 }
 function lightingText(project, shot, sc) {
-  const base = timePhrase(sc.time);
+  const own = project.bible.locations.find((l) => l.id === sc.locationId)?.set?.atmo?.words; // the light of the place, set while building it
+  const base = [timePhrase(sc.time), own].filter(Boolean).join(', ');
   const L = project.layouts[shot.sceneId]?.lighting;
   if (!L) return base.replace(/^./, (c) => c.toUpperCase());
   const lay = layoutAt(shotLayout(project, shot), shot, 0);
@@ -158,7 +159,7 @@ export function shotVars(project, shot, profile, plan, { brief = false } = {}) {
     lens: `${Math.round(lens)}mm lens (${lensFeel(lens)})${lens >= 85 ? ', shallow depth of field' : ''}`,
     subjects: subjectPhrase(project, shot, plan, profile, { brief }),
     action: [(shot.action || '').trim().replace(/([^.!?])$/, '$1.'), motionText(project, shot)].filter(Boolean).join(' '),
-    setting: `${ie}, ${loc ? `the ${titleCase(loc.name)}` : titleCase(sc.location || '')}${locRef ? ` (${locRef.tag})` : ''}${loc?.description ? `, ${loc.description.replace(/\.$/, '')}` : ''}`,
+    setting: `${ie}, ${loc ? `the ${titleCase(loc.name)}` : titleCase(sc.location || '')}${locRef ? ` (${locRef.tag})` : ''}${loc?.set?.words || loc?.description ? `, ${(loc.set?.words || loc.description).replace(/\.$/, '')}` : ''}`,
     composition: compositionPhrase(project, shot),
     camera: cameraPhrase(project, shot, profile),
     lighting: lightingText(project, shot, sc),

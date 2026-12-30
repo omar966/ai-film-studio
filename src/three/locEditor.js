@@ -3,6 +3,7 @@
 // with a photo to project it onto the set.
 // Mouse: left-drag orbits, middle-drag pans, wheel zooms, right-drag looks around (hold it and use W A S D Q E to fly).
 // Keys (not flying): W move, E rotate, R scale, F frame, Delete, Ctrl+D duplicate, Esc, [ and ] brush size.
+import { pickScene } from './pick.js';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
@@ -117,7 +118,8 @@ export class LocEditor {
   _pieceObj(id) { let f = null; if (id) this.world.setGroup.children.forEach((o) => { if (o.userData.setPieceId === id) f = o; }); return f; }
   _reattach() {
     const o = this._pieceObj(this.sel);
-    if (o) { if (this.tc.object !== o) this.tc.attach(o); } else { this.tc.detach(); if (this.sel && this.data && !(this.data.set?.props || []).some((p) => p.id === this.sel)) { this.sel = null; this.cb.onSelect?.(null); } }
+    if (o?.userData.scatter) { this.tc.detach(); return; } // many copies: picked as one, changed in the panel
+    if (o) { if (this.tc.object !== o) this.tc.attach(o); } else { this.tc.detach(); if (this.sel && this.data && ![...(this.data.set?.props || []), ...(this.data.set?.scatter || [])].some((p) => p.id === this.sel)) { this.sel = null; this.cb.onSelect?.(null); } }
   }
 
   // ---- the camera
@@ -141,6 +143,30 @@ export class LocEditor {
     this.cam.position.set(...cam.pos); this.orbit.target.set(...cam.target);
     if (lens || cam.lens) this.setLens(lens || cam.lens);
     this.cam.lookAt(this.orbit.target); this.orbit.update();
+  }
+  // glide to a view (the conversation shows what it changed); any input from the director stops it
+  flyTo(cam, sec = 1.1) {
+    if (cam.lens) this.setLens(cam.lens);
+    this.fly = { t: 0, sec, p0: this.cam.position.clone(), q0: this.orbit.target.clone(), p1: new THREE.Vector3(...cam.pos), q1: new THREE.Vector3(...cam.target) };
+  }
+  // a view that shows a piece (or the whole set) from roughly the side we look from now
+  viewOf(id) {
+    const o = this._pieceObj(id); const box = new THREE.Box3();
+    if (o && !o.userData.scatter) box.setFromObject(o); else return null;
+    const c = box.getCenter(new THREE.Vector3()), r = Math.max(1.2, box.getSize(new THREE.Vector3()).length() / 2);
+    const dir = this.cam.position.clone().sub(this.orbit.target).setY(0).normalize(); dir.y = 0.28; dir.normalize();
+    const p = c.clone().addScaledVector(dir, (r / Math.sin((this.cam.fov * Math.PI) / 360)) * 1.15);
+    p.y = Math.max(p.y, this.world.groundAt(p.x, p.z) + 1);
+    return { pos: p.toArray(), target: c.toArray() };
+  }
+  viewSig() { return [...this.cam.position.toArray(), ...this.cam.quaternion.toArray()].map((v) => v.toFixed(2)).join(); }
+  pickAt(x, y) { const f = this.frameRect(); return pickScene(this.world, this.cam, ((x - f.x) / f.w) * 2 - 1, -((y - f.y) / f.h) * 2 + 1); }
+  // what the director sees right now, as a small picture for the AI
+  snapshot(width = 768) {
+    const c = document.createElement('canvas'), k = Math.min(1, width / this.canvas.width); c.width = Math.round(this.canvas.width * k); c.height = Math.round(this.canvas.height * k);
+    const help = this.tc.getHelper(), v = help.visible; help.visible = false; this._draw(); help.visible = v;
+    c.getContext('2d').drawImage(this.canvas, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', 0.8);
   }
   frame() {
     const o = this._pieceObj(this.sel);
@@ -219,6 +245,7 @@ export class LocEditor {
   // ---- pointer
   _down(e) {
     if (e.target !== this.canvas) return;
+    this.fly = null;
     this._press = { x: e.clientX, y: e.clientY, b: e.button };
     this._tcDragged = false;
     if (e.button === 2) { // look around (and fly with the keys while held)
@@ -363,7 +390,15 @@ export class LocEditor {
       if (mv.lengthSq()) { mv.normalize().multiplyScalar(sp); this.cam.position.add(mv); if (!this.flying) this.orbit.target.add(mv); }
     }
     if (this.stroke) this._strokeStep(dt);
+    if (this.fly) {
+      const f = this.fly; f.t = Math.min(1, f.t + dt / f.sec); const e = f.t * f.t * (3 - 2 * f.t);
+      this.cam.position.lerpVectors(f.p0, f.p1, e); this.orbit.target.lerpVectors(f.q0, f.q1, e);
+      if (f.t >= 1) this.fly = null;
+    }
     if (!this.flying && !this.stroke) this.orbit.update();
+    this._draw();
+  }
+  _draw() {
     const r = this.renderer;
     r.setScissorTest(false);
     this.world.prepareProjection(r);

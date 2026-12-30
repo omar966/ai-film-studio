@@ -31,6 +31,8 @@ import { aiBeatIdeas, aiDirectRemaining, runSequential, aiPoseFromWords, aiShotC
 import { aiReady } from '../ai/run.js';
 import { paintFrames, imageReady } from '../ai/media.js';
 import { titleCase } from '../export/promptBuilder.js';
+import { TalkDock } from '../components/TalkDock.jsx';
+import { directTalk } from '../talk/directTalk.js';
 
 const clone = (x) => (x == null ? x : JSON.parse(JSON.stringify(x)));
 const atBeat = (cov, i) => (cov ? cov.order.filter((o) => o.beat === i).map((o) => o.shot) : []);
@@ -109,7 +111,7 @@ function Idea({ project, scene, idea, prev, onUse }) {
 // The shot's camera in a live 3D view, like framing a camera in Blender: look through it and fly it (drag to orbit,
 // right-drag to slide, wheel to dolly, W A S D / Q E to fly), or look around the set and drag the camera gizmos.
 // Play loops the shot so you can watch the move while you adjust it.
-function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPlace, duration, lim, onDuration, poseId, onPose, onPick, onPickProp, onDeleteProp, focusId, painted, onPaint, paintBusy, canPaint, onPlayhead, seek, keyTimes = [], camKeyTimes = [], onCharScale }) {
+function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPlace, duration, lim, onDuration, poseId, onPose, onPick, onPickProp, onDeleteProp, focusId, painted, onPaint, paintBusy, canPaint, onPlayhead, seek, keyTimes = [], camKeyTimes = [], onCharScale, control, room, onRoom }) {
   const [showPaint, setShowPaint] = useState(true);
   const [editLoc, setEditLoc] = useState(false);
   const [perf, setPerf] = useState(null); // performing the camera: { phase: 'count' | 'rec', count, progress }
@@ -138,7 +140,8 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPla
     return () => { window.removeEventListener('keydown', esc); document.removeEventListener('fullscreenchange', left); };
   }, [full]);
   useEffect(() => () => { if (window.api?.setFullScreen) window.api.setFullScreen(false).catch(() => {}); }, []);
-  const toggleFull = () => setFull((f) => !f);
+  const toggleFull = () => (room && !full ? onRoom(false) : setFull((f) => !f));
+  const big = full || room; // room: talking about the shot, the 3D view fills the window next to the conversation
   // lock the camera to the view (Blender): on = moving around in the camera view moves the shot camera
   const [lock, setLock] = useState(() => { try { return localStorage.getItem('afs.lockCam') !== '0'; } catch (_) { return true; } });
   lockRef.current = lock;
@@ -192,8 +195,9 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPla
     st.play(); setPlaying(true);
   };
   const playRef = useRef(null); playRef.current = play;
+  if (control) control.current = { stage: () => stage.current, play: () => { const st = stage.current; if (!st) return; if (st.main !== 'camera' && !posingRef.current) { setMain('camera'); st.setMain('camera'); } st.setTime(0); st.play(); setPlaying(true); }, seek: scrub };
   return (
-    <div ref={box} className="col" style={{ gap: 6, ...(full ? { position: 'fixed', inset: 0, zIndex: 5000, background: '#07080c', padding: 12, boxSizing: 'border-box' } : {}) }}>
+    <div ref={box} className="col" style={{ gap: 6, ...(big ? { position: 'fixed', inset: 0, zIndex: 5000, background: '#07080c', padding: 12, paddingRight: room ? 408 : 12, boxSizing: 'border-box' } : {}) }}>
       <div className="row small" style={{ gap: 6, flexWrap: 'wrap' }}>
         <Segmented value={main} onChange={(m) => { stage.current?.pause(); setPlaying(false); setMain(m); }} options={[{ id: 'camera', label: 'Camera view', hint: 'Look through the shot camera' }, { id: 'director', label: 'Free view', hint: 'Look around the set without touching the shot: drag to orbit, right-drag to slide, wheel to zoom, W A S D Q E to fly, F to frame what is selected' }]} />
         <Btn sm kind={lock ? 'primary' : 'ghost'} icon={lock ? 'lock' : 'unlock'} onClick={() => setLock((v) => !v)} title={lock ? 'Camera locked to the view: moving around in the camera view moves the shot camera. Click to unlock (then moving around only looks around).' : 'Camera not locked: moving around in the camera view takes you to the free view and leaves the shot as it is. Click to lock and move the camera.'}>{lock ? 'Camera follows view' : 'Camera stays'}</Btn>
@@ -208,10 +212,10 @@ function LiveCamera({ project, shot, scene, aspect, onCamera, onPerformed, onPla
         <span className="muted" title="How long the shot lasts">Length</span>
         <input type="range" min={lim.min} max={lim.max} step="1" value={duration} onChange={(e) => onDuration(Number(e.target.value))} style={{ width: 90, accentColor: 'var(--accent)' }} />
         <span style={{ width: 26 }}>{duration}s</span>
-        <Btn sm kind={full ? 'primary' : 'ghost'} icon="expand" onClick={toggleFull} title={full ? 'Leave full screen (Esc)' : 'Full screen'}>{full ? 'Exit full screen' : 'Full screen'}</Btn>
+        <Btn sm kind={big ? 'primary' : 'ghost'} icon="expand" onClick={toggleFull} title={full ? 'Leave full screen (Esc)' : room ? 'Back to the page with all the controls. The conversation goes on.' : 'Full screen'}>{full ? 'Exit full screen' : room ? 'Show all controls' : 'Full screen'}</Btn>
       </div>
-      <div style={{ position: 'relative', width: '100%', ...(full ? { flex: 1, minHeight: 0 } : {}) }}>
-        <div ref={host} className="livecam" style={{ width: '100%', ...(full ? { height: '100%' } : { aspectRatio: '16 / 10' }), borderRadius: 10, overflow: 'hidden', background: '#07080c', position: 'relative' }} />
+      <div style={{ position: 'relative', width: '100%', ...(big ? { flex: 1, minHeight: 0 } : {}) }}>
+        <div ref={host} className="livecam" style={{ width: '100%', ...(big ? { height: '100%' } : { aspectRatio: '16 / 10' }), borderRadius: 10, overflow: 'hidden', background: '#07080c', position: 'relative' }} />
         {painted && showPaint && <img src={painted} alt="Painted frame" onClick={() => setShowPaint(false)} title="The painted first frame. Click to go back to the 3D view." style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', objectFit: 'contain', background: '#07080c', borderRadius: 10, cursor: 'pointer' }} />}
         <div style={{ position: 'absolute', left: 10, bottom: 10, display: 'flex', gap: 6 }}>
           {onPaint && <Btn sm kind="ai" icon="image" disabled={!canPaint || paintBusy} onClick={onPaint} title={canPaint ? 'Paint this frame as it will look in the film: the 3D view, your characters and locations, the look you chose' : 'Add a key for an image model in Settings, Generation, to paint frames'}>{paintBusy ? 'Painting...' : painted ? 'Paint again' : 'Paint it'}</Btn>}
@@ -497,6 +501,10 @@ export default function DirectorView() {
   const vshot = useMemo(() => { try { return draft && scene ? buildShot(P, scene, draft, prev) : null; } catch (e) { console.warn(e); return null; } }, [P, draft, prev, scene]);
   const L = vshot ? shotLayout(P, vshot) : null;
 
+  const [room, setRoom] = useState(false);
+  const draftRef = useRef(null), talkRef = useRef(null), live = useRef(null);
+  const talk = useMemo(() => directTalk(talkRef), []);
+
   if (!project.scenes.length) return <div className="page"><h1>Direct shot by shot</h1><Empty title="No script yet"><p>Import a script on the Script page first.</p></Empty></div>;
 
   // ---- editing the draft
@@ -536,18 +544,19 @@ export default function DirectorView() {
     });
   };
   const dropXKey = (id, t) => setDraft((dr) => { const ks = (dr.xkeys?.[id] || []).filter((k) => k.t !== t); const xkeys = { ...(dr.xkeys || {}) }; if (ks.length) xkeys[id] = ks; else delete xkeys[id]; return { ...dr, xkeys }; });
+  const noAnim = (d2, id) => { if (d2.anim?.[id]) { d2.anim = { ...d2.anim }; delete d2.anim[id]; } }; // a move made by hand replaces what was acted
   const editChar = (id, patch) => { noteOwn(); setDraft((dr) => { const d2 = toOwn(dr); d2.blocking[id] = { ...d2.blocking[id], ...patch }; return d2; }); };
   const editMove = (id, patch) => {
     noteOwn();
-    setDraft((dr) => { const d2 = dr.setup === 'same' ? toOwn(dr) : { ...dr, moves: { ...(dr.moves || {}) } }; d2.moves[id] = { gait: 'walk', pose: 'stand', ...(d2.moves[id] || {}), ...patch }; return d2; });
+    setDraft((dr) => { const d2 = dr.setup === 'same' ? toOwn(dr) : { ...dr, moves: { ...(dr.moves || {}) } }; d2.moves[id] = { gait: 'walk', pose: 'stand', ...(d2.moves[id] || {}), ...patch }; noAnim(d2, id); return d2; });
   };
-  const dropMove = (id) => setDraft((dr) => { const mv = { ...dr.moves }; delete mv[id]; return { ...dr, moves: mv }; });
+  const dropMove = (id) => setDraft((dr) => { const mv = { ...dr.moves }; delete mv[id]; const d2 = { ...dr, moves: mv }; noAnim(d2, id); return d2; });
   const toggleCast = (id) => {
     noteOwn();
     setDraft((dr) => {
       const d2 = toOwn(dr);
       if (d2.blocking[id]) {
-        delete d2.blocking[id]; delete d2.moves[id];
+        delete d2.blocking[id]; delete d2.moves[id]; noAnim(d2, id);
         d2.subjects = (d2.subjects || []).filter((x) => x !== id);
       } else {
         const others = Object.values(d2.blocking);
@@ -598,7 +607,7 @@ export default function DirectorView() {
       if (!cam.end) cam.end = { pos: cur.end.pos, target: cur.end.target }; // a keyed camera: the end stays where it is now
       const t = r3(which);
       cam.mid = [...(cam.mid || []).filter((m) => Math.abs(m.t - t) > 0.02), { t, ...key }].sort((a, b) => a.t - b.t);
-    } else cam[which] = key;
+    } else cam[which] = { ...(cam[which]?.lens ? { lens: cam[which].lens } : {}), ...key };
     return { ...dr, cam };
   });
   const dropCamKey = (t) => setDraft((dr) => { const mid = (dr.cam?.mid || []).filter((m) => m.t !== t); return { ...dr, cam: { ...dr.cam, mid } }; });
@@ -634,7 +643,8 @@ export default function DirectorView() {
       toast('Added a chair to sit on', 'info');
     }
   };
-  const setSetup = (v) => setDraft((dr) => { const d2 = { ...dr, setup: v, blocking: null }; if (v !== 'same') { delete d2.sceneBlocking; delete d2.sceneProps; } return d2; });
+  const withSetup = (dr, v) => { const d2 = { ...dr, setup: v, blocking: null, anim: {} }; if (v !== 'same') { delete d2.sceneBlocking; delete d2.sceneProps; } return d2; };
+  const setSetup = (v) => setDraft((dr) => withSetup(dr, v));
 
   // ---- moving through the script
   const go = (sId, bI) => { setSceneId(sId); setBeatI(bI); };
@@ -663,13 +673,14 @@ export default function DirectorView() {
     toast(draft.stills?.length ? `Shot ${res.number} added with its painted frame. Make its video in Storyboard.` : `Shot ${res.number} added`, 'good');
     if (then === '3d') openEditor(res.id);
     if (then === 'next') nextBeat(); else setSeedN((n) => n + 1);
+    return res.number;
   };
   // undo for the shot being built (Ctrl+Z / Ctrl+Shift+Z), before it is added to the project
   const hist = useRef({ past: [], future: [], prev: null, skip: false });
   useEffect(() => {
     const h = hist.current;
     if (h.skip) { h.skip = false; h.prev = draft; return; }
-    if (h.prev && draft && h.prev.beat === draft.beat && h.prev !== draft) { h.past.push(h.prev); if (h.past.length > 100) h.past.shift(); h.future = []; }
+    if (h.prev && draft && h.prev.beat === draft.beat && h.prev !== draft) { if (!h.hold || !h.held) { h.past.push(h.prev); if (h.past.length > 100) h.past.shift(); } h.held = !!h.hold; h.future = []; }
     else if (h.prev?.beat !== draft?.beat) { h.past = []; h.future = []; }
     h.prev = draft;
   }, [draft]);
@@ -734,6 +745,17 @@ export default function DirectorView() {
   };
 
   const here = beat ? atBeat(cov, beat.i) : [];
+  // the conversation works on the newest version of the draft, also between two drawings of the page
+  draftRef.current = draft;
+  talkRef.current = {
+    scene, beat, beats, prev, here, sel, lim, toOwn, go, commit,
+    draft: () => draftRef.current, setDraft: (fn) => { draftRef.current = fn(draftRef.current); setDraft(draftRef.current); },
+    build: (dr) => { const PP = withPlanScene(useStore.getState().project, scene, dr); return { P: PP, shot: buildShot(PP, scene, dr, prev) }; },
+    setSetup: (v) => talkRef.current.setDraft((dr) => withSetup(dr, v)),
+    room: (on) => { setRoom(on); if (on) setLook3d('live'); },
+    reset: () => setSeedN((n) => n + 1), hold: (on) => { hist.current.hold = on; hist.current.held = false; },
+    stage: () => live.current?.stage(), play: () => live.current?.play(), seek: (v) => live.current?.seek(v),
+  };
   const chars = project.bible.characters;
   const selC = sel && L?.characters?.[sel];
   const selM = sel && draft?.moves?.[sel];
@@ -852,6 +874,7 @@ export default function DirectorView() {
   );
   return (
     <div className="page" style={studio ? { maxWidth: 'none' } : { maxWidth: 1600 }}>
+      {beat && draft && vshot && <TalkDock adapter={talk} className={room ? 'dock room' : 'dock'} />}
       <div className="row" style={{ marginBottom: 12 }}>
         <div className="grow">
           <h1>Direct shot by shot</h1>
@@ -943,7 +966,7 @@ export default function DirectorView() {
               <div className={`dirgrid ${studio ? 'studio' : ''}`}>
                 <div className="col dirleft" style={{ gap: 8, minWidth: 0 }}>
                   <Segmented value={look3d} onChange={setLook3d} options={[{ id: 'live', label: 'Live camera', hint: 'Fly the camera in 3D and play the shot on a loop' }, { id: 'frames', label: 'Start and end frames' }]} />
-                  {look3d === 'live' ? <LiveCamera project={P} shot={vshot} scene={scene} aspect={aspect} duration={draft.duration} lim={lim} onDuration={(v) => setField('duration', v)}
+                  {look3d === 'live' ? <LiveCamera control={live} room={room} onRoom={setRoom} project={P} shot={vshot} scene={scene} aspect={aspect} duration={draft.duration} lim={lim} onDuration={(v) => setField('duration', v)}
                     poseId={posing} focusId={selProp || sel} onPlayhead={setPlayT} seek={seek} keyTimes={sel ? [...(draft.keys?.[sel] || []), ...(draft.xkeys?.[sel] || [])].map((k) => k.t) : []} camKeyTimes={(vshot.camera.mid || []).map((k) => k.t)} painted={paintedNow} onPaint={paint} paintBusy={busy === 'paint'} canPaint={canPaint} onPose={(id, pose, at) => { if (at > 0.02) { const t = +at.toFixed(3); setPlayT(at); setDraft((dr) => ({ ...dr, keys: { ...(dr.keys || {}), [id]: [...(dr.keys?.[id] || []).filter((k) => Math.abs(k.t - t) > 0.02), { t, pose }].sort((a, b) => a.t - b.t) } })); } else editChar(id, { pose }); }} onPick={(id) => setSel(id)} onCamera={(which, k) => setCamAbs(which, k)} onCharScale={(id, k) => { setSel(id); xKeyHere(id, 'scale', +k.toFixed(2)); }} onPerformed={performed} onPickProp={(id) => setSelProp(id)} onDeleteProp={(id) => { editProps((ps) => ps.filter((q) => q.id !== id)); setSelProp(null); }} onPlace={(lay) => { const chs = lay.characters || {}; const moved = (lay.props || []).some((q) => { const o = (L?.props || []).find((x) => x.id === q.id); return o && (Math.abs(o.x - q.x) > 0.01 || Math.abs(o.z - q.z) > 0.01 || Math.abs((o.rot || 0) - (q.rot || 0)) > 0.01 || Math.abs((o.scale || 1) - (q.scale || 1)) > 0.001 || Math.abs((o.size || 0) - (q.size || 0)) > 0.001); }); if (moved) editProps(() => clone(lay.props)); for (const [id, c] of Object.entries(chs)) { const o = L?.characters?.[id]; if (o && (Math.abs(o.x - c.x) > 0.01 || Math.abs(o.z - c.z) > 0.01 || Math.abs((o.rot || 0) - (c.rot || 0)) > 0.01 || (o.free && Math.abs((o.y ?? 0) - (c.y ?? 0)) > 0.01))) editChar(id, { x: c.x, z: c.z, rot: c.rot, ...(o.free && c.y != null ? { y: c.y } : {}) }); } }} /> : <>
                   <div className="frames2">
                     <Frame args={shotFrameArgs(P, vshot, 'start', 560)} label="Start" />

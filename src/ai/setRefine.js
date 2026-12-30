@@ -50,7 +50,7 @@ function setToJson(st, ext) {
   };
 }
 
-function cleanTerrain(t, prev) {
+export function cleanTerrain(t, prev) {
   if (!t || typeof t !== 'object') return prev;
   const features = [];
   for (const f of Array.isArray(t.features) ? t.features : []) {

@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+import { pickScene } from './pick.js';
 import { World, applyKey, textSprite, LABEL_LAYER } from './world.js';
 import { sampleCamera, vfov } from '../film/camera.js';
 import { layoutAt, hasAnim } from '../film/anim.js';
@@ -863,6 +864,18 @@ export class Stage {
   _commitCamera(which) { const k = this._key(which); if (k) this.cb.onCameraChange?.(which, structuredClone(k), this.t); }
 
   // ----- rendering
+  // for the conversation: what the director sees as a picture, what is under a point of the view, and whether the view moved
+  snapshot(width = 768) {
+    if (!this.data || !this.w) return null;
+    this._draw(); const k = Math.min(1, width / this.canvas.width), c = document.createElement('canvas'); c.width = Math.round(this.canvas.width * k); c.height = Math.round(this.canvas.height * k);
+    c.getContext('2d').drawImage(this.canvas, 0, 0, c.width, c.height); return c.toDataURL('image/jpeg', 0.82);
+  }
+  viewSig() { const c = this.main === 'director' ? this.dirCam : this.shotCam; return this.playing ? 'playing' : [this.main, ...c.position.toArray(), ...c.quaternion.toArray()].map((v) => (typeof v === 'number' ? v.toFixed(2) : v)).join(); }
+  pickAt(x, y) { // px in the canvas
+    if (this.main === 'director') return pickScene(this.world, this.dirCam, (x / this.w) * 2 - 1, -(y / this.h) * 2 + 1);
+    const f = this._fit({ x: 0, y: 0, w: this.w, h: this.h }, this.data.aspect);
+    return pickScene(this.world, this.shotCam, ((x - f.x) / f.w) * 2 - 1, (((this.h - y) - f.y) / f.h) * 2 - 1);
+  }
   _insetRect() {
     const w = Math.round(this.w * 0.3);
     const otherAspect = this.main === 'director' ? this.data?.aspect || 16 / 9 : 16 / 10;
@@ -924,6 +937,9 @@ export class Stage {
     }
     if (this.orbit.enabled) this.orbit.update();
 
+    this._draw();
+  }
+  _draw() {
     const full = { x: 0, y: 0, w: this.w, h: this.h };
     const ins = this._insetRect();
     this.renderer.setScissorTest(false);

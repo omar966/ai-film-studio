@@ -5,6 +5,7 @@
 //          setup: 'same' (same moment, new camera) | 'continue' (starts where the previous shot ended) | 'new' (its own blocking),
 //          blocking: { charId: { x, z, rot, pose } }   start positions (new / continue; null = from the scene or previous shot)
 //          props: [...]                              (new / continue; null = same props)
+//          anim: { charId: [{ t, x, z, rot, pose, gait?, keepFacing? }] } full keyframes (t > 0) instead of a move; the start is the blocking
 //          moves: { charId: { x, z, rot, pose, gait } } where someone goes during the shot and the pose they end in }
 import { normalizeShot, renumberShots, findCharacter } from './breakdown.js';
 import { computeCamera, cameraMoveFrom } from './camera.js';
@@ -69,6 +70,30 @@ export function moveKeys(start, move, duration = 5) {
   return keys.map((k) => ({ ...k, t: r4(k.t), x: r2(k.x), z: r2(k.z), rot: r4(k.rot) }));
 }
 
+// Full keyframes from "where and how they are at each moment": the walking between them is added (which way they face
+// on the way, getting up before setting off, walk or run from the distance and the time there is).
+export function actKeys(start, ks, duration = 5) {
+  const list = [{ t: 0, x: start.x, z: start.z, rot: start.rot || 0, pose: start.pose || 'stand' }, ...ks.filter((k) => k.t > 0.005).map((k) => ({ ...k })).sort((a, b) => a.t - b.t)];
+  const out = [], still = (p) => (typeof p === 'string' ? p : 'custom');
+  for (let i = 0; i < list.length; i++) {
+    const a = list[i], b = list[i + 1];
+    a.x = a.x ?? list[i - 1].x; a.z = a.z ?? list[i - 1].z; a.pose = a.pose || (i ? (['walk', 'run'].includes(still(list[i - 1].pose)) ? 'stand' : list[i - 1].pose) : 'stand');
+    if (a.rot == null) a.rot = i && Math.hypot(a.x - list[i - 1].x, a.z - list[i - 1].z) > 0.15 && !a.keepFacing ? Math.atan2(a.x - list[i - 1].x, a.z - list[i - 1].z) : list[i - 1]?.rot || 0;
+    const came = i > 0 && Math.hypot(a.x - list[i - 1].x, a.z - list[i - 1].z) > 0.15;
+    const key = { t: a.t, x: a.x, z: a.z, rot: a.rot, pose: a.pose, ...(i && !came ? { smooth: true } : {}) };
+    const bx = b?.x ?? a.x, bz = b?.z ?? a.z, dist = Math.hypot(bx - a.x, bz - a.z);
+    if (b && dist > 0.15) { // sets off from here
+      const gait = b.gait || (['walk', 'run'].includes(still(a.pose)) ? a.pose : dist / Math.max(0.2, (b.t - a.t) * duration) > 2.3 ? 'run' : 'walk');
+      const keep = b.keepFacing ? { keepFacing: true } : {};
+      if (gait === 'none') { out.push({ ...key, ...keep }); continue; } // slides, falls, is carried
+      if (['stand', 'walk', 'run'].includes(still(a.pose))) out.push({ ...key, pose: gait, ...keep });
+      else { out.push(key); const w = Math.min(0.35 * (b.t - a.t), 0.6 / duration); out.push({ ...key, t: a.t + w, pose: gait, smooth: true, ...keep }); } // out of the pose first, then off
+    } else out.push(['walk', 'run'].includes(still(key.pose)) ? { ...key, pose: 'stand' } : key);
+  }
+  const last = out[out.length - 1]; if (last.t < 0.995) out.push({ ...last, t: 1 });
+  return out.map((k) => ({ ...k, t: r4(Math.min(1, k.t)), x: r2(k.x), z: r2(k.z), rot: r4(k.rot) }));
+}
+
 // The camera for a shot as it is now (moving characters are framed where the action lands). It films the action from
 // the same side as the shot before it (`prev`, or the shot before it in the project) so cuts keep screen direction.
 export function frameShot(project, shot, prev) {
@@ -97,6 +122,7 @@ export function buildShot(project, scene, plan, prev = null) {
     const st = L.characters?.[id];
     if (st && mv && isFinite(mv.x) && isFinite(mv.z)) anim[id] = moveKeys(st, mv, shot.duration);
   }
+  for (const [id, ks] of Object.entries(plan.anim || {})) { const st = L.characters?.[id]; if (st && ks?.length) anim[id] = actKeys(st, ks, shot.duration); }
   // pose keys set by the director at moments of the shot (pose at the playhead): layered on the walk, if any
   for (const [id, ks] of Object.entries(plan.keys || {})) {
     const st = L.characters?.[id]; if (!st || !ks?.length) continue;
@@ -138,7 +164,7 @@ function placeCamera(shot, cam) {
     shot.cameraByHand = true; shot.performed = true;
     return shot;
   }
-  const key = (k, base) => ({ ...base, pos: k.pos.map(Number), target: k.target.map(Number) });
+  const key = (k, base) => ({ ...base, pos: k.pos.map(Number), target: k.target.map(Number), ...(k.lens ? { lens: k.lens } : {}) });
   const moving = JSON.stringify(c.start) !== JSON.stringify(c.end);
   if (cam.start) c.start = key(cam.start, c.start);
   if (cam.end) c.end = key(cam.end, c.end);
@@ -149,7 +175,8 @@ function placeCamera(shot, cam) {
     c.end = { ...m.end, pos: m.end.pos.map((v, i) => +(v + dp[i]).toFixed(3)), target: m.end.target.map((v, i) => +(v + dt[i]).toFixed(3)) };
   }
   // camera keys set by hand in the middle of the shot ({ t, pos, target }): the lens eases between the shot's start and end
-  c.mid = (cam.mid || []).filter((m) => m.t > 0.02 && m.t < 0.98).map((m) => ({ t: m.t, pos: m.pos.map(Number), target: m.target.map(Number), lens: +(c.start.lens + (c.end.lens - c.start.lens) * m.t).toFixed(1), roll: 0 }));
+  c.mid = (cam.mid || []).filter((m) => m.t > 0.02 && m.t < 0.98).map((m) => ({ t: m.t, pos: m.pos.map(Number), target: m.target.map(Number), lens: m.lens || +(c.start.lens + (c.end.lens - c.start.lens) * m.t).toFixed(1), roll: 0 }));
+  if (cam.start?.lens) shot.lens = [14, 18, 24, 35, 50, 85, 135, 200].reduce((m, l) => (Math.abs(l - cam.start.lens) < Math.abs(m - cam.start.lens) ? l : m), 35);
   if (c.mid.length) { shot.movement = 'keyframed'; c.easing = 'smooth'; }
   shot.cameraByHand = true;
   return shot;
