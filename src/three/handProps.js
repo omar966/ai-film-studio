@@ -14,7 +14,7 @@ export const HAND_PROPS = [
   { id: 'pistol', label: 'Pistol', rot: [0, 0, 0], parts: [{ shape: 'box', size: [0.032, 0.11, 0.03], at: [0, -0.05, 0], color: '#27272a' }, { shape: 'box', size: [0.034, 0.19, 0.04], at: [0, 0.0, -0.035], color: '#18181b' }] },
   { id: 'knife', label: 'Knife', rot: [0, 0, 0], parts: [{ shape: 'box', size: [0.025, 0.1, 0.025], at: [0, -0.05, 0], color: '#3f2a1e' }, { shape: 'box', size: [0.004, 0.15, 0.028], at: [0, 0.05, 0], color: '#d4d4d8' }] },
   { id: 'sword', label: 'Sword', rot: [0, 0, 0], parts: [{ shape: 'cylinder', size: [0.035, 0.17, 0.035], at: [0, -0.08, 0], color: '#3f2a1e' }, { shape: 'box', size: [0.2, 0.03, 0.04], at: [0, 0.09, 0], color: '#a8a29e' }, { shape: 'box', size: [0.05, 0.82, 0.008], at: [0, 0.12, 0], color: '#e7e5e4' }] },
-  { id: 'lantern', label: 'Lantern', rot: [90, 0, 0], light: { color: '#ffb25e', power: 1.7, at: [0, -0.24, 0] }, parts: [{ shape: 'ring', size: [0.13, 0.13, 0.012], at: [0, -0.12, 0], color: '#2b2622' }, { shape: 'cone', size: [0.13, 0.06, 0.13], at: [0, -0.17, 0], color: '#2b2622' }, { shape: 'cylinder', size: [0.095, 0.13, 0.095], at: [0, -0.3, 0], color: '#ffd9a0', opacity: 0.45 }, { shape: 'capsule', size: [0.035, 0.08, 0.035], at: [0, -0.285, 0], color: '#ffb648', glow: 4 }, { shape: 'cylinder', size: [0.13, 0.03, 0.13], at: [0, -0.33, 0], color: '#2b2622' }, ...[0, 90, 180, 270].map((a) => ({ shape: 'cylinder', size: [0.008, 0.14, 0.008], at: [0.055 * Math.cos((a * Math.PI) / 180), -0.305, 0.055 * Math.sin((a * Math.PI) / 180)], color: '#2b2622' }))] },
+  { id: 'lantern', label: 'Lantern', hang: true, rot: [90, 0, 0], light: { color: '#ffb25e', power: 1.7, at: [0, -0.24, 0] }, parts: [{ shape: 'ring', size: [0.13, 0.13, 0.012], at: [0, -0.12, 0], color: '#2b2622' }, { shape: 'cone', size: [0.13, 0.06, 0.13], at: [0, -0.17, 0], color: '#2b2622' }, { shape: 'cylinder', size: [0.095, 0.13, 0.095], at: [0, -0.3, 0], color: '#ffd9a0', opacity: 0.45 }, { shape: 'capsule', size: [0.035, 0.08, 0.035], at: [0, -0.285, 0], color: '#ffb648', glow: 4 }, { shape: 'cylinder', size: [0.13, 0.03, 0.13], at: [0, -0.33, 0], color: '#2b2622' }, ...[0, 90, 180, 270].map((a) => ({ shape: 'cylinder', size: [0.008, 0.14, 0.008], at: [0.055 * Math.cos((a * Math.PI) / 180), -0.305, 0.055 * Math.sin((a * Math.PI) / 180)], color: '#2b2622' }))] },
   { id: 'candle', label: 'Candle', rot: [90, 0, 0], light: { color: '#ffb25e', power: 0.9, at: [0, 0.17, 0] }, parts: [{ shape: 'cylinder', size: [0.03, 0.18, 0.03], at: [0, -0.06, 0], color: '#f3ead2' }, { shape: 'capsule', size: [0.014, 0.035, 0.014], at: [0, 0.125, 0], color: '#ffc061', glow: 4 }] },
   { id: 'torch', label: 'Flashlight', rot: [0, 0, 0], parts: [{ shape: 'cylinder', size: [0.04, 0.2, 0.04], at: [0, -0.07, 0], color: '#111827' }, { shape: 'cylinder', size: [0.06, 0.05, 0.06], at: [0, 0.13, 0], color: '#facc15' }] },
   { id: 'book', label: 'Book', rot: [90, 0, 0], parts: [{ shape: 'box', size: [0.035, 0.23, 0.16], at: [0, -0.115, -0.03], color: '#7c2d12' }] },
@@ -83,7 +83,11 @@ export function placeHeld(g) {
     _r.setFromEuler(_eu.set(rot[0] * D, rot[1] * D, rot[2] * D, 'YXZ')).multiply(_q2.setFromEuler(_eu.set(base[0] * D, base[1] * D, base[2] * D, 'YXZ')));
     const at = h.at || [0, 0, 0];
     o.position.copy(_w).addScaledVector(_a, 0.075 * H).add(new THREE.Vector3(at[0], at[1], at[2]).applyQuaternion(_q));
-    o.quaternion.copy(_q).multiply(_r);
+    if (!h.parts && !h.model && handProp(h.item)?.hang) { // swings free: straight down whatever the arm does, only turning with the person
+      const yaw = Math.atan2(_f.x, _f.z); o.position.copy(_w).addScaledVector(_a, 0.075 * H);
+      _r.setFromEuler(_eu.set(0, yaw + rot[1] * D, 0, 'YXZ')); g.getWorldQuaternion(_q2); _eu.setFromQuaternion(_q2, 'YXZ'); _q.setFromEuler(_eu.set(0, _eu.y, 0, 'YXZ'));
+      o.quaternion.copy(_q2.invert()).multiply(_q).multiply(_r);
+    } else o.quaternion.copy(_q).multiply(_r);
     o.scale.setScalar((h.scale || 1) * H);
   }
 }
